@@ -1856,7 +1856,7 @@ function animateEnemy(e, dt, speed){
   e.acts.Idle.setEffectiveWeight(wIdle); e.acts.Walk.setEffectiveWeight(wWalk); e.acts.Run.setEffectiveWeight(wRun);
   e.acts.Walk.timeScale = clamp(speed / 1.45, 0.55, 1.5); e.acts.Run.timeScale = clamp(speed / 3.6, 0.75, 1.3);
   e.mixer.update(dt);
-  crouchPose(e, e.crouchAmt);
+  crouchPose(e, Math.max(e.crouchAmt, clamp(e.hrBuckle || 0, 0, 0.9)));
   woundedPose(e);
   // bladed shooting stance: left shoulder forward, head kept on target
   const blade = 0.42 * e.aimAmt;
@@ -1865,6 +1865,12 @@ function animateEnemy(e, dt, speed){
   addLocalRot(e.bones.Spine2, XAX, -e.aimPitch * 0.35 * e.aimAmt + e.flinch * 0.35);
   addLocalRot(e.bones.Spine1, ZAX, e.flinchZ * e.flinch * 0.3);
   addLocalRot(e.bones.Head, XAX, -e.aimPitch * 0.4 * e.aimAmt);
+  // bullet impact: the torso is knocked back (or twisted) along the shot and springs back
+  if (e.hrB || e.hrS) {
+    addLocalRot(e.bones.Spine, XAX, -e.hrB * 0.45); addLocalRot(e.bones.Spine1, XAX, -e.hrB * 0.4); addLocalRot(e.bones.Spine2, XAX, -e.hrB * 0.3);
+    addLocalRot(e.bones.Spine1, ZAX, -e.hrS * 0.35); addLocalRot(e.bones.Spine2, YAX, e.hrS * 0.3);
+    if (e.hrH) addLocalRot(e.bones.Head, XAX, -e.hrH * 0.9);
+  }
   e.g.updateMatrixWorld(true);
   // rifle sits in the right shoulder pocket and pitches toward the target
   e.bones.RightArm.getWorldPosition(_eS); e.g.worldToLocal(_eS);
@@ -1949,6 +1955,40 @@ function startRagdoll(e, dir, hitPoint, part, headshot){
   ragImpulse(R, hitPoint, dir, headshot ? 4.2 : 2.6);
   if (part === 'leg') { for (const k of ['LeftLeg', 'RightLeg']) { const i = RI[k]; R.q[i * 3] -= dir.x * 1.2 * dt; R.q[i * 3 + 2] -= dir.z * 1.2 * dt; } R.support = 0.4; }
   e.rag = R;
+}
+// whole-body shove: every point gets the same push (feet a bit less) so the body leaves its feet and flies back
+function ragShove(R, dir, v, part){
+  const dt = 1 / 60, h = Math.hypot(dir.x, dir.z) || 1, ux = dir.x / h, uz = dir.z / h, lift = v * 0.22;
+  for (let i = 0; i < RAG.length; i++) {
+    const n = RAG[i], low = /Foot|Leg/.test(n) ? (part === 'leg' ? 1.25 : 0.55) : 1, up = /Foot|Leg/.test(n) ? 0.2 : 1;
+    R.q[i * 3] -= ux * v * low * dt; R.q[i * 3 + 1] -= lift * up * dt; R.q[i * 3 + 2] -= uz * v * low * dt;
+  }
+  R.support = Math.min(R.support, 0.25); R.sleep = 0; R.still = 0;
+}
+// momentum from a hit on a living enemy: a shove along the bullet plus a torso snap that springs back
+function hitMomentum(e, part, dir, mul, force){
+  if (e.mount || e.isDuel) return;
+  const heavy = e.type === 'heavy' ? 0.45 : 1, pw = Math.sqrt(Math.max(mul, 0.05) * Math.max(force, 0.3)) * heavy;
+  const h = Math.hypot(dir.x, dir.z) || 1, ux = dir.x / h, uz = dir.z / h;
+  if (!e.kb) e.kb = V();
+  e.kb.x += ux * 1.1 * pw; e.kb.z += uz * 1.1 * pw;
+  const kl = Math.hypot(e.kb.x, e.kb.z), cap = 7 * heavy + 1; if (kl > cap) e.kb.multiplyScalar(cap / kl);
+  // in the enemy's own frame: how much of the shot pushes them backwards, and how much sideways
+  const fX = -Math.sin(e.yaw), fZ = -Math.cos(e.yaw), rX = Math.cos(e.yaw), rZ = -Math.sin(e.yaw);
+  const back = -(ux * fX + uz * fZ), side = ux * rX + uz * rZ, k = Math.min(pw, 4);
+  e.hrBv = (e.hrBv || 0) + back * 9 * k; e.hrSv = (e.hrSv || 0) + side * 8 * k;
+  if (part === 'head') e.hrHv = (e.hrHv || 0) + 12 * k;
+  e.hrKv = (e.hrKv || 0) + (part === 'leg' ? 7 : 3) * k;     // knees buckle
+  if (pw > 1.6 && !e.downed) e.stagger = Math.max(e.stagger || 0, 0.25 + 0.15 * Math.min(pw, 5));
+}
+// spring the hit reaction back to neutral
+function hitSpring(e, dt){
+  const st = (x, v, k, c) => { v += (-k * x - c * v) * dt; x += v * dt; return [x, v]; };
+  if (!e.hrBv && !e.hrB && !e.hrSv && !e.hrS && !e.hrHv && !e.hrH && !e.hrKv && !e.hrBuckle) return;
+  [e.hrB, e.hrBv] = st(e.hrB || 0, e.hrBv || 0, 90, 13); [e.hrS, e.hrSv] = st(e.hrS || 0, e.hrSv || 0, 90, 13);
+  [e.hrH, e.hrHv] = st(e.hrH || 0, e.hrHv || 0, 120, 14); [e.hrBuckle, e.hrKv] = st(e.hrBuckle || 0, e.hrKv || 0, 55, 11);
+  e.hrB = clamp(e.hrB, -1.4, 1.4); e.hrS = clamp(e.hrS, -1.1, 1.1); e.hrH = clamp(e.hrH, -1.2, 1.2); e.hrBuckle = clamp(e.hrBuckle, -0.2, 1);
+  if (Math.abs(e.hrB) + Math.abs(e.hrBv) + Math.abs(e.hrS) + Math.abs(e.hrSv) + Math.abs(e.hrH) + Math.abs(e.hrHv) + Math.abs(e.hrBuckle) + Math.abs(e.hrKv) < 1e-3) e.hrB = e.hrBv = e.hrS = e.hrSv = e.hrH = e.hrHv = e.hrBuckle = e.hrKv = 0;
 }
 function ragImpulse(R, at, dir, strength){
   const dt = 1 / 60; let best = 0, bd = 1e9;
@@ -3480,7 +3520,7 @@ function cycleThermal(){
   if (state !== 'playing') return;
   TH.mode = (TH.mode + 1) % 3; TH.flash = 1;
   if (AC) { const t = AC.currentTime; sndClick(t, 1800, 0.25); if (TH.mode) tone(t + 0.02, 2400, 5200, 0.05, 0.35, 0, 'sine'); }
-  const lab = $('thLabel'); if (lab) { lab.textContent = TH.mode === 1 ? 'Thermal · white hot' : TH.mode === 2 ? 'Thermal · iron bow' : ''; lab.hidden = !TH.mode; }
+  const lab = $('thLabel'); if (lab) { lab.textContent = TH.mode === 1 ? 'Thermal · white hot · N to change' : TH.mode === 2 ? 'Thermal · iron bow · N to turn off' : ''; lab.hidden = !TH.mode; }
 }
 function updateThermal(dt){
   if (state === 'menu' || state === 'dead') { TH.mode = 0; const lab = $('thLabel'); if (lab) lab.hidden = true; }
@@ -3566,7 +3606,23 @@ function updateWingsuitFx(dt){
 const NET = { on: false, client: false, host: false, id: null, hostId: null, curKiller: null, tgt: null, nextId: 1, peers: new Map() };
 const r2 = v => Math.round(v * 100) / 100;
 function netSend(){} function netEfire(){} function netNoteShot(){} function netUpdate(){} function netSendBarrels(){}
-function updateEnemiesNet(dt){ for (let i = enemies.length - 1; i >= 0; i -= 1) updateEnemy(enemies[i], dt); }
+// one broken enemy or corpse must never freeze the game: catch it, drop it, keep going
+const GLITCH = { n: 0, shown: 0 };
+function glitch(where, err){
+  GLITCH.n++; console.warn('Whiteout recovered from an error in ' + where, err);
+  if (GLITCH.shown < 3 && typeof feed === 'function') { GLITCH.shown++; feed('<b>Recovered</b> from a glitch<span>' + String(where).slice(0, 18) + ': ' + String(err && err.message || err).slice(0, 40).replace(/[<>&]/g, '') + '</span>'); }
+}
+function updateEnemiesNet(dt){
+  for (let i = enemies.length - 1; i >= 0; i -= 1) {
+    const e = enemies[i]; if (!e) continue;
+    try { updateEnemy(e, dt); }
+    catch (err) {
+      glitch('enemy', err);
+      if (e.isDuel) { e.pos.set(0, -500, 0); if (e.g) { e.g.visible = false; e.g.position.copy(e.pos); } }
+      else if (typeof removeEnemyNow === 'function') removeEnemyNow(e);
+    }
+  }
+}
 function netPuppet(){} function netInterceptHit(){} function netRespawn(){}
 
 // ================= head shots: the head bursts, the body stands for a beat, then folds =================
@@ -4082,6 +4138,7 @@ function hitEnemy(e, part, dist, dir, at, mul = 1, force = 1, ammo = null){
   // a killing burst often drops them wounded first instead of killing outright
   if (e.hp <= 0 && !e.downed && !(ammo && ammo.oneshot) && part !== 'head' && e.type !== 'heavy' && hpBefore > e.maxHp * 0.15 && rand() < 0.3) { e.hp = e.maxHp * (0.1 + rand() * 0.08); e.downed = true; e.bleedT = 8 + rand() * 8; e.cover = null; e.downImmune = time + 0.9; callout(e, 'wounded'); } e.flinch = 1; e.flinchZ = (rand() - 0.5) * 2; e.state = 'combat'; e.lastSeen.copy(P.pos); e.aware = Math.max(e.aware, 0.5); e.suppress = 1;
   if (!(ammo && ammo.noBlood)) { hmT = 0.14; $('hm').classList.toggle('head', part === 'head'); sndTick(part === 'head'); }
+  hitMomentum(e, part, dir, mul, force);
   if (e.hp > 0) {
     e.stagger = Math.max(e.stagger || 0, (0.3 + rand() * 0.25) * (e.type === 'heavy' ? 0.35 : 1));
     if (part === 'leg') e.limp = true;
@@ -4091,7 +4148,14 @@ function hitEnemy(e, part, dist, dir, at, mul = 1, force = 1, ammo = null){
   if (e.hp <= 0) {
     if (e.glint) e.glint.visible = false; calloutNear(e, 'down');
     e.dead = true; lastKill = e; e.deadT = 0; e.flash.visible = false;
-    if (part === 'head') headExplode(e, dir, at, force); else { startRagdoll(e, dir, at, part, false); if (force > 1) ragImpulse(e.rag, at, dir, 3 * (force - 1)); }
+    if (part === 'head') headExplode(e, dir, at, force); else {
+      // carry the knock-back into the ragdoll, then throw the body along the shot
+      if (e.kb) { if (!e.vel) e.vel = V(); e.vel.x += e.kb.x; e.vel.z += e.kb.z; }
+      startRagdoll(e, dir, at, part, false);
+      const pw = Math.sqrt(Math.max(mul, 0.1) * Math.max(force, 0.3));
+      ragImpulse(e.rag, at, dir, 3 + 2.6 * Math.min(pw, 6));
+      ragShove(e.rag, dir, clamp(1.6 + 1.3 * pw, 1.6, 10), part);
+    }
     for (let k = 0; k < 60; k++) { const a = rand() * TAU, d = 0.3 + rand() * 5; bloodSplat(at.x + Math.cos(a) * d * 0.7 + dir.x * d, at.z + Math.sin(a) * d * 0.7 + dir.z * d, 0.15 + rand() * rand() * 1.1); }
     bloodBurst(at, dir, 1000, 8); for (let k = 1; k <= 9; k++) setTimeout(() => { if (e.rag) bloodBurst(ragPos(e.rag, k % 2 ? RI.Spine1 : RI.Neck, V()).add(V(0, 0.15, 0)), V(rand() - 0.5, 0.3, rand() - 0.5).normalize(), 170, 4.5 - k * 0.25); }, k * 300);
     for (let k = 0; k < 40; k++) puff(at, C_HIT, 0.25 + rand() * 0.45, 0.6 + rand() * 0.6, V(dir.x * 2 + (rand() - 0.5) * 3, rand() * 2.5, dir.z * 2 + (rand() - 0.5) * 3), 4, 0.9, 1.6);
@@ -4140,6 +4204,69 @@ function damagePlayer(d, rel){
   ind.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 1300, easing: 'ease-in' }).onfinish = () => ind.remove();
   if (P.hp <= 0) startDeath();
 }
+// ================= smarter enemies: share sightings, flank, fall back when hurt, steer round obstacles, never stay stuck =================
+function aiAlert(e){
+  for (const o of enemies) {
+    if (o === e || o.dead || o.isDuel || o.state === 'combat') continue;
+    if (Math.hypot(o.pos.x - e.pos.x, o.pos.z - e.pos.z) > 55) continue;
+    o.state = 'combat'; o.lastSeen.copy(P.pos); o.aware = Math.max(o.aware, 0.55); o.lostT = 0; o.coverSearchT = 0.3 + rand() * 1.2;
+    // some of the squad go round the side
+    if ((o.type === 'rifle' || o.type === 'rusher') && !o.flank && rand() < 0.4) { o.flank = true; o.flankSide = rand() < 0.5 ? -1 : 1; o.flankT = 9 + rand() * 5; }
+  }
+}
+function aiTactics(e, dist, dt){
+  // hurt: fall back to cover further away
+  if (!e.fellBack && !e.downed && e.hp < e.maxHp * 0.45 && e.type !== 'rusher' && e.type !== 'heavy') {
+    e.fellBack = true; e.prefDist += 16; e.cover = null; e.coverSearchT = 0; e.flank = false; callout(e, 'hit');
+  }
+  // stuck behind cover with no view of the player for a while: move to a new spot
+  if (e.cover && !e.see) { e.noLosT = (e.noLosT || 0) + dt; if (e.noLosT > 5 + rand() * 3) { e.cover = null; e.coverSearchT = 2 + rand() * 2; e.noLosT = 0; if (!e.flank && rand() < 0.5 && e.type !== 'sniper') { e.flank = true; e.flankSide = rand() < 0.5 ? -1 : 1; e.flankT = 8 + rand() * 4; } } }
+  else e.noLosT = 0;
+}
+// is a spot blocked for a walking enemy? trees, rocks, boxes, and slopes too steep to climb
+function aiBlocked(x, z, fromY, rad){
+  treesNear(x, z, _near);
+  for (const t of _near) { const r = t.tr + rad; if ((x - t.x) ** 2 + (z - t.z) ** 2 < r * r) return true; }
+  for (const r of rocks) { const rr = r.r + rad; if ((x - r.x) ** 2 + (z - r.z) ** 2 < rr * rr && fromY < r.top) return true; }
+  for (const c of covers) if (Math.abs(x - c.x) < c.hx + rad && Math.abs(z - c.z) < c.hz + rad && fromY < c.top - 0.3) return true;
+  if (Math.abs(x) > BOUND - 2 || Math.abs(z) > BOUND - 2 || Math.hypot(x, z) > BOUND - 2) return true;
+  return heightAt(x, z) - fromY > 1.1;
+}
+const AI_TRY = [0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5, 2.1, -2.1];
+function aiSteer(e, mx, mz, speed, dt){
+  // already unsticking: follow the escape heading
+  if (e.unstickT > 0) { e.unstickT -= dt; return [e.unstickX, e.unstickZ]; }
+  const ml = Math.hypot(mx, mz); if (ml < 1e-4) return [mx, mz];
+  const ux = mx / ml, uz = mz / ml, look = 1.1 + Math.min(speed, 4) * 0.25;
+  e.steerT = (e.steerT || 0) - dt;
+  if (e.steerT > 0 && e.steerA !== undefined) { const c = Math.cos(e.steerA), s = Math.sin(e.steerA); return [(ux * c - uz * s) * ml, (ux * s + uz * c) * ml]; }
+  const side = e.avoidSide || (e.avoidSide = rand() < 0.5 ? 1 : -1);
+  for (const base of AI_TRY) {
+    const a = base * side, c = Math.cos(a), s = Math.sin(a), dx = ux * c - uz * s, dz = ux * s + uz * c;
+    if (!aiBlocked(e.pos.x + dx * look, e.pos.z + dz * look, e.pos.y, 0.42) && !aiBlocked(e.pos.x + dx * look * 0.5, e.pos.z + dz * look * 0.5, e.pos.y, 0.42)) {
+      e.steerA = a; e.steerT = a === 0 ? 0.15 : 0.45; return [dx * ml, dz * ml];
+    }
+  }
+  e.avoidSide = -side; e.steerA = undefined; return [mx, mz];
+}
+function aiStuck(e, want, real, dt){
+  if (e.mount || e.perch || e.prone || e.downed || want < 0.6) { e.stuckT = Math.max(0, (e.stuckT || 0) - dt); return; }
+  if (real < want * 0.3) e.stuckT = (e.stuckT || 0) + dt; else e.stuckT = Math.max(0, (e.stuckT || 0) - dt * 2);
+  if (e.stuckT > 0.7) {
+    e.stuckT = 0; e.stuckN = (e.stuckN || 0) + 1; e.avoidSide = -(e.avoidSide || 1);
+    // back off and sidestep for a moment
+    const a = rand() * TAU; let bx = Math.sin(a), bz = Math.cos(a);
+    for (let k = 0; k < 8; k++) { const t = a + k * TAU / 8, x = Math.sin(t), z = Math.cos(t); if (!aiBlocked(e.pos.x + x * 1.6, e.pos.z + z * 1.6, e.pos.y, 0.42)) { bx = x; bz = z; break; } }
+    e.unstickX = bx; e.unstickZ = bz; e.unstickT = 0.6 + rand() * 0.5;
+    if (e.stuckN >= 2) { e.cover = null; e.coverSearchT = 1.5; e.flank = false; if (e.state === 'patrol') newPatrol(e); else e.lastSeen.set(e.lastSeen.x + (rand() - 0.5) * 10, 0, e.lastSeen.z + (rand() - 0.5) * 10); }
+    if (e.stuckN >= 5) {
+      // truly wedged (out of sight of the player): pop to the nearest free spot
+      const seen = e.pos.distanceTo(P.pos) < 25 && e.see;
+      if (!seen) for (let k = 0; k < 16; k++) { const t = k * TAU / 16, r = 1.5 + (k % 4) * 0.8, x = e.pos.x + Math.sin(t) * r, z = e.pos.z + Math.cos(t) * r; if (!aiBlocked(x, z, heightAt(x, z), 0.5)) { e.pos.x = x; e.pos.z = z; e.pos.y = heightAt(x, z); break; } }
+      e.stuckN = 0;
+    }
+  } else if (real > want * 0.7) e.stuckN = Math.max(0, (e.stuckN || 0) - dt * 0.3);
+}
 function updateEnemy(e, dt){
   if (NET.client && !e.dead) { netPuppet(e, dt); return; }
   if (e.dead) {
@@ -4154,6 +4281,7 @@ function updateEnemy(e, dt){
     if (e.clearNow) { for (const m of e.parts) { const i = enemyParts.indexOf(m); if (i >= 0) enemyParts.splice(i, 1); } scene.remove(e.g); if (e.rifleDropped) scene.remove(e.rifle); enemies.splice(enemies.indexOf(e), 1); }
     return;
   }
+  hitSpring(e, dt);
   const dx = P.pos.x - e.pos.x, dz = P.pos.z - e.pos.z, dist = Math.hypot(dx, dz) || 0.001;
   e.suppress = Math.max(0, e.suppress - dt * 0.3);
   if (woundedUpdate(e, dt)) return;
@@ -4166,7 +4294,7 @@ function updateEnemy(e, dt){
     else e.see = false;
     if (e.see && e.state !== 'combat' && dist > 60 && P.crouchT > 0.5 && rand() < 0.5) e.see = false;
   }
-  if (e.see) { e.aware = Math.min(1, e.aware + dt * (dist < 40 ? 3.2 : 1.7)); e.lastSeen.copy(P.pos); if (e.state !== 'combat') { e.coverSearchT = 0; callout(e, e.type === 'rusher' ? 'push' : 'spot'); } e.state = 'combat'; e.lostT = 0; }
+  if (e.see) { e.aware = Math.min(1, e.aware + dt * (dist < 40 ? 3.2 : 1.7)); e.lastSeen.copy(P.pos); if (e.state !== 'combat') { e.coverSearchT = 0; callout(e, e.type === 'rusher' ? 'push' : 'spot'); aiAlert(e); } e.state = 'combat'; e.lostT = 0; }
   else { e.aware = Math.max(0, e.aware - dt * 0.15); e.lostT += dt; }
   let mx = 0, mz = 0, speed = 0, fx = 0, fz = 0, wantAim = 0;
   if (e.state === 'patrol') {
@@ -4177,7 +4305,14 @@ function updateEnemy(e, dt){
     fx = dx / dist; fz = dz / dist;
     e.coverSearchT -= dt;
     if (!e.cover && e.coverSearchT <= 0 && e.type !== 'rusher' && !e.downed) { e.cover = findCover(e); e.coverSearchT = 3 + rand() * 2; e.coverT = 3 + rand() * 4; }
-    if (e.cover) {
+    aiTactics(e, dist, dt);
+    if (e.flank && !e.cover) {
+      // flankers swing wide around the player instead of walking straight at them
+      const a = Math.atan2(e.pos.x - P.pos.x, e.pos.z - P.pos.z) + e.flankSide * 1.05, r = Math.max(e.prefDist, 16);
+      const tx = P.pos.x + Math.sin(a) * r - e.pos.x, tz = P.pos.z + Math.cos(a) * r - e.pos.z, td = Math.hypot(tx, tz);
+      if (td > 3) { mx = tx / td; mz = tz / td; speed = 3.4; e.crouch = false; if (!e.see) { fx = mx; fz = mz; } }
+      e.flankT -= dt; if (td < 4 || e.flankT <= 0) { e.flank = false; e.coverSearchT = 0; }
+    } else if (e.cover) {
       e.coverT -= dt;
       const cx = e.cover.x - e.pos.x, cz = e.cover.z - e.pos.z, cd = Math.hypot(cx, cz);
       if (cd > 0.7) { mx = cx / cd; mz = cz / cd; speed = 3.4; e.crouch = false; if (!e.see) { fx = mx; fz = mz; } }
@@ -4218,10 +4353,13 @@ function updateEnemy(e, dt){
   e.aimAmt = damp(e.aimAmt, e.prone ? 1 : wantAim, 5, dt);
   if (e.prone) e.aimPitch = Math.PI / 2 - 0.07 + Math.atan2(camera.position.y - (e.pos.y + 0.4), dist) * 0.8;
   for (const o of enemies) { if (o === e || o.dead) continue; const ox = e.pos.x - o.pos.x, oz = e.pos.z - o.pos.z, d2 = ox * ox + oz * oz; if (d2 < 9 && d2 > 1e-4) { const d = Math.sqrt(d2); mx += ox / d * (3 - d) * 0.4; mz += oz / d * (3 - d) * 0.4; } }
+  if (speed > 0.05 && !e.mount && !e.perch && !e.prone) { const r = aiSteer(e, mx, mz, speed, dt); mx = r[0]; mz = r[1]; }
   const px = e.pos.x, pz = e.pos.z;
+  if (e.kb && !e.mount) { e.pos.x += e.kb.x * dt; e.pos.z += e.kb.z * dt; const d = Math.exp(-dt * 7); e.kb.x *= d; e.kb.z *= d; }
   if (e.mount) mountPos(e); else if (e.perch && !e.downed) { e.pos.y = heightAt(e.pos.x, e.pos.z); } else { { const sm = e.T.spd * (e.limp ? 0.55 : 1) * (e.downed ? 0.28 : 1) * (e.stagger > 0 ? 0.15 : 1); e.pos.x += mx * speed * sm * dt; e.pos.z += mz * speed * sm * dt; }
   collide(e.pos, 0.38, true); e.pos.y = heightAt(e.pos.x, e.pos.z); }
   const realSpeed = Math.hypot(e.pos.x - px, e.pos.z - pz) / Math.max(dt, 1e-4);
+  aiStuck(e, speed * e.T.spd * (e.limp ? 0.55 : 1) * (e.downed ? 0.28 : 1), realSpeed, dt);
   if (!e.vel) e.vel = V(); e.vel.set((e.pos.x - px) / Math.max(dt, 1e-4), 0, (e.pos.z - pz) / Math.max(dt, 1e-4));
   if (e.prone) { fx = dx / dist; fz = dz / dist; }
   if (fx || fz) { const ty = Math.atan2(-fx, -fz); let dyaw = ((ty - e.yaw + Math.PI) % TAU + TAU) % TAU - Math.PI; e.yaw += dyaw * Math.min(1, dt * 6); }
@@ -4440,6 +4578,8 @@ let composer, renderPass, weaponPass, raysPass, bloomPass, finalPass;
 const SanitizeShader = { uniforms: { tDiffuse: { value: null } },
   vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
   fragmentShader: 'uniform sampler2D tDiffuse; varying vec2 vUv; void main(){ vec4 c = texture2D(tDiffuse, vUv); if (!(c.r == c.r) || !(c.g == c.g) || !(c.b == c.b) || !(c.a == c.a)) c = vec4(0.0, 0.0, 0.0, 1.0); gl_FragColor = vec4(clamp(c.rgb, 0.0, 60000.0), clamp(c.a, 0.0, 1.0)); }' };
+renderer.domElement.addEventListener('webglcontextlost', ev => { ev.preventDefault(); try { feed('<b>Graphics reset</b> by the browser<span>recovering…</span>'); } catch (e) {} if (typeof setQuality === 'function' && qName !== 'low') { try { localStorage.setItem('whiteout-q2', 'low'); } catch (e) {} } }, false);
+renderer.domElement.addEventListener('webglcontextrestored', () => { try { setQuality('low'); feed('<b>Graphics</b> restored · quality set to low'); } catch (e) {} }, false);
 function buildComposer(){
   if (composer) { composer.renderTarget1.dispose(); composer.renderTarget2.dispose(); if (bloomPass) bloomPass.dispose && bloomPass.dispose(); }
   const pr = Math.min(Q.pr, window.devicePixelRatio || 1) || 1, w = innerWidth, h = innerHeight;
@@ -4589,9 +4729,9 @@ function loop(fixedDt){
       if (fps < 42 && AQ.drops < 3) { const order = ['ultra', 'high', 'medium', 'low']; const i = order.indexOf(qName); if (i >= 0 && i < 3) { AQ.drops++; setQuality(order[i + 1]); feed('Graphics lowered to <b>' + order[i + 1] + '</b><span>' + Math.round(fps) + ' fps</span>'); } } }
   }
   if (state === 'playing') {
-    updatePlayer(dt);
+    try { updatePlayer(dt); } catch (err) { glitch('player', err); }
     updateEnemiesNet(dt);
-    if (!NET.client) updateWaves(dt);
+    try { if (!NET.client) updateWaves(dt); } catch (err) { glitch('waves', err); }
   } else if (state === 'paused' && NET.on) {
     updateEnemiesNet(dt); if (!NET.client) updateWaves(dt);
   } else if (state === 'killcam') {
@@ -4652,7 +4792,13 @@ Promise.all([loadSoldier(), GLOVE_CACHE_P]).then(([g, gc]) => { GLOVE_CACHE = gc
     buildGloves();
     ld.textContent = 'Warming up shaders…';
     setTimeout(() => {
-      try { renderer.compile(scene, camera); renderer.compile(wScene, wCam); } catch (e) {}
+      try {
+        const warm = buildSoldier(); const fw = V(0, 0, -5).applyQuaternion(camera.quaternion);
+        warm.g.position.copy(camera.position).add(fw); warm.g.position.y = heightAt(warm.g.position.x, warm.g.position.z); scene.add(warm.g);
+        renderer.compile(scene, camera); renderer.compile(wScene, wCam);
+        composer.render(0.016);
+        scene.remove(warm.g); warm.g.traverse(o => { if (o.isSkinnedMesh && o.skeleton && o.skeleton.boneTexture) o.skeleton.boneTexture.dispose(); });
+      } catch (e) { console.warn('warm-up', e); }
       playBtn.disabled = false; playBtn.textContent = 'Deploy';
       requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => { ld.classList.add('out'); setTimeout(() => ld.remove(), 600); })));
     }, 30);
@@ -5102,7 +5248,7 @@ hitEnemy = (e, part, dist, dir, at, mul = 1, force = 1, ammo = null) => {
   const p = e.peer;
   if (DUEL.remote || !p || !DUEL.peers.has(p.id) || !e.g.visible || !DUEL.ws) return;
   let dmg = (part === 'head' ? 150 : part === 'leg' ? 26 : 38) * mul; if (ammo && ammo.oneshot) dmg = 999;
-  if (!(ammo && ammo.noBlood)) { bloodSpray(at, dir, part === 'head' ? 14 : 8); bloodBurst(at, dir, part === 'head' ? 220 : 120, 6); hmT = 0.14; $('hm').classList.toggle('head', part === 'head'); sndTick(part === 'head'); }
+  if (!(ammo && ammo.noBlood)) { if (time - (p.bloodT || 0) > 0.06) { p.bloodT = time; bloodSpray(at, dir, part === 'head' ? 10 : 6); bloodBurst(at, dir, part === 'head' ? 140 : 70, 6); } hmT = 0.14; $('hm').classList.toggle('head', part === 'head'); sndTick(part === 'head'); }
   let q = DUEL.hq.get(p.id); if (!q) DUEL.hq.set(p.id, q = []);
   if (q.length < 40) q.push([Math.round(dmg * 10) / 10, part, r2(dir.x), r2(dir.y), r2(dir.z), r2(at.x), r2(at.y), r2(at.z), r2(force)]);
 };
@@ -5122,12 +5268,14 @@ function duelPeerDied(p, m){
   if (s) s.d = 1;
   if (pos) {
     forceType = 'rifle'; let c; try { c = spawnEnemy(); } finally { forceType = null; }
+    if (!c) return;
     c.pos.copy(pos); c.yaw = e ? e.yaw : 0; c.T = Object.assign({}, c.T, { spd: 0 }); c.g.position.copy(c.pos); c.g.rotation.y = c.yaw;
     animateEnemy(c, 0.016, 0); c.g.updateMatrixWorld(true);
     const dir = m.dir ? V(m.dir[0], m.dir[1], m.dir[2]) : V(0, 0.3, 1), at = m.at ? V(m.at[0], m.at[1], m.at[2]) : pos.clone().add(V(0, 1.2, 0));
     // only the killer gets the kill, medals and points
     const no = NET.on, nk = NET.curKiller; NET.on = true; NET.curKiller = byMe ? null : 'other';
     try { hitEnemy0(c, m.part || 'body', c.pos.distanceTo(P.pos), dir.normalize(), at, 9999, m.force || 2, { ap: true, oneshot: true }); }
+    catch (err) { glitch('corpse', err); removeEnemyNow(c); }
     finally { NET.on = no; NET.curKiller = nk; }
     if (e) { e.g.visible = false; e.pos.y = -500; e.g.position.copy(e.pos); }
     trimCorpses(4);
@@ -5189,15 +5337,19 @@ function duelRespawn(){
 }
 function duelTick(dt){
   if (!DUEL.on) return;
+  if (state === 'killcam') { try { endKillCam(); } catch (err) {} state = 'playing'; $('hud').style.visibility = ''; $('kcBars').classList.remove('on'); }
+  if (state === 'dead') duelRespawn();
+  if (state === 'dying') { DUEL.dyT = (DUEL.dyT || 0) + dt; if (DUEL.dyT > 4) { DUEL.dyT = 0; duelRespawn(); } } else DUEL.dyT = 0;
+  if (state === 'playing' && $('kcBars').classList.contains('on')) { $('kcBars').classList.remove('on'); $('hud').style.visibility = ''; }
   DUEL.hkT = (DUEL.hkT || 0) - dt; if (DUEL.hkT <= 0) { DUEL.hkT = 1; sanitizeWorld(); trimCorpses(6); }
   if (DUEL.mic && !DUEL.lMeter) DUEL.lMeter = voiceMeter(DUEL.mic);
-  let changed = false;
+  let changed = false, madeOne = false;
   const selfMode = !DUEL.mic || DUEL.muted ? 'muted' : voiceTalking(DUEL.lMeter, dt) ? 'talk' : 'none';
   if (selfMode !== DUEL.selfMode) { DUEL.selfMode = selfMode; changed = true; }
   for (const p of DUEL.peers.values()) {
     const mode = p.s && p.s.mu ? 'muted' : voiceTalking(p.rMeter, dt) ? 'talk' : 'none';
     if (mode !== p.mode) { p.mode = mode; changed = true; }
-    if (!p.av && soldierAsset && state !== 'menu') duelMakeAvatar(p);
+    if (!p.av && soldierAsset && state !== 'menu' && !madeOne) { madeOne = true; duelMakeAvatar(p); }
     if (p.av && p.av.tagTex) drawDuelTag(p.av, mode);
   }
   if (changed) duelHud();
@@ -5229,7 +5381,7 @@ function duelTick(dt){
 
 // ---- hooks into the game ----
 netNoteShot = hp => { if (DUEL.on && DUEL.shots.length < 6) DUEL.shots.push([r2(hp.x), r2(hp.y), r2(hp.z)]); };
-netUpdate = dt => { if (DUEL.on) duelTick(dt); };
+netUpdate = dt => { if (DUEL.on) { try { duelTick(dt); } catch (err) { glitch('multiplayer', err); } } };
 { const s0 = startWave; startWave = n => { if (DUEL.on) duelStart(); else s0(n); }; }
 { const w0 = updateWaves; updateWaves = dt => { if (!DUEL.on) w0(dt); }; }
 { const u0 = updateEnemy; updateEnemy = (e, dt) => { if (e.isDuel) duelAvatarTick(e, dt); else u0(e, dt); }; }
@@ -5317,7 +5469,7 @@ function padSetFocus(el){
 function padMenu(gp, pressed, dt){
   const list = padFocusables(); if (!list.length) return;
   if (!PAD.focus || !list.includes(PAD.focus)) padSetFocus(list[0]);
-  const ax = gp.axes[0] || 0, ay = gp.axes[1] || 0;
+  const ax = padAx(gp, 0), ay = padAx(gp, 1);
   const up = pressed(12) || (ay < -0.6 && PAD.navT <= 0), down = pressed(13) || (ay > 0.6 && PAD.navT <= 0);
   const left = pressed(14) || (ax < -0.6 && PAD.navT <= 0), right = pressed(15) || (ax > 0.6 && PAD.navT <= 0);
   PAD.navT -= dt; if (Math.abs(ax) > 0.6 || Math.abs(ay) > 0.6) { if (PAD.navT <= 0) PAD.navT = 0.22; } else PAD.navT = 0;
@@ -5333,18 +5485,24 @@ function padMenu(gp, pressed, dt){
 const PAD_HOLD = { 0: 'Space', 1: 'KeyC' };
 const PAD_TAP = { 2: 'KeyR', 4: 'KeyG', 5: 'KeyV', 8: 'KeyN', 11: 'KeyK', 12: 'KeyF', 13: 'KeyL', 14: 'KeyT', 15: 'KeyB' };
 let padLastFrame = performance.now();
+// stick value relative to where it rested when the pad was first seen, with a dead zone
+function padAx(gp, i){ const v = (gp.axes[i] || 0) - ((PAD.rest && PAD.rest[i]) || 0); return Math.abs(v) < 0.12 ? 0 : clamp(v, -1, 1); }
 function padLoop(){
   requestAnimationFrame(padLoop);
   const now = performance.now(), dt = Math.min((now - padLastFrame) / 1000, 0.05); padLastFrame = now;
   const pads = navigator.getGamepads ? navigator.getGamepads() : [];
-  let gp = null; for (const g of pads) if (g && g.connected) { gp = g; break; }
+  let gp = null; for (const g of pads) if (g && g.connected && g.mapping === 'standard') { gp = g; break; }
   if (!gp) { if (PAD.active) { PAD.active = false; for (const c of Object.values(PAD_HOLD)) if (keys[c]) padKey(c, false); } return; }
   const btn = i => { const b = gp.buttons[i]; return !!b && (b.pressed || b.value > 0.4); };
   const cur = gp.buttons.map((b, i) => btn(i));
+  // first sight of this pad: whatever is already held (a stuck or phantom button) is ignored until released
+  if (PAD.id !== gp.id + gp.index) { PAD.id = gp.id + gp.index; PAD.prev = cur; PAD.rest = gp.axes.slice(); return; }
   const pressed = i => cur[i] && !PAD.prev[i];
-  const any = cur.some(Boolean) || gp.axes.some(a => Math.abs(a) > 0.3);
+  const any = cur.some((b, i) => b && !PAD.prev[i]);
   if (any) { PAD.lastT = now; if (!PAD.active) { PAD.active = true; feed('<b>Controller</b> connected<span>' + (gp.id.split('(')[0].trim().slice(0, 28) || 'gamepad') + '</span>'); } }
   if (DUEL && DUEL.typing) { PAD.prev = cur; return; }
+  // nothing happens until someone actually presses a button on it
+  if (!PAD.active) { PAD.prev = cur; return; }
   if (state !== 'playing') {
     // menus and pause: move with the d-pad or stick, ✕ select, ○ back
     for (const [i, c] of Object.entries(PAD_HOLD)) if (PAD.prev[i]) padKey(c, false);
@@ -5359,13 +5517,13 @@ function padLoop(){
   // L3 starts a sprint that lasts while the left stick stays pushed forward
   const wasSprint = !!PAD.sprint;
   if (pressed(10)) PAD.sprint = !PAD.sprint;
-  if ((gp.axes[1] || 0) > -0.4) PAD.sprint = false;
+  if (padAx(gp, 1) > -0.4) PAD.sprint = false;
   if (PAD.sprint !== wasSprint) padKey('ShiftLeft', PAD.sprint);
   for (const [i, code] of Object.entries(PAD_TAP)) if (pressed(+i)) { padKey(code, true); padKey(code, false); }
   if (pressed(3)) { const owned = WEAPONS.map((w, i) => w.owned ? i : -1).filter(i => i >= 0); const k = owned.indexOf(WEAPONS.indexOf(WPN)); setWeapon(owned[(k + 1) % owned.length]); }
   if (pressed(9)) { pause(); PAD.prev = cur; return; }
   // left stick: movement (WASD)
-  const lx = gp.axes[0] || 0, ly = gp.axes[1] || 0, dz = 0.3;
+  const lx = padAx(gp, 0), ly = padAx(gp, 1), dz = 0.3;
   const want = { KeyW: ly < -dz, KeyS: ly > dz, KeyA: lx < -dz, KeyD: lx > dz }, had = PAD.mv || {};
   for (const [c, on] of Object.entries(want)) if (on !== !!had[c]) padKey(c, on);
   PAD.mv = want;
@@ -5374,7 +5532,7 @@ function padLoop(){
   if (fire && !PAD.prev[7]) { mouseL = true; semiQ = true; } else if (!fire && PAD.prev[7]) mouseL = false;
   if (aim && !PAD.prev[6]) mouseR = true; else if (!aim && PAD.prev[6]) mouseR = false;
   // right stick: look, with a response curve, sensitivity, aim slow-down and a gentle pull when you aim in
-  let rx = gp.axes[2] || 0, ry = gp.axes[3] || 0; const mag = Math.hypot(rx, ry), rdz = 0.1;
+  let rx = padAx(gp, 2), ry = padAx(gp, 3); const mag = Math.hypot(rx, ry), rdz = 0.1;
   if (mag < rdz) { rx = 0; ry = 0; } else { const k = Math.pow((mag - rdz) / (1 - rdz), 1.8) / mag; rx *= k; ry *= k; }
   const zoomK = P.ads > 0.5 ? clamp(camera.fov / 72, 0.12, 1) : 1;
   let rate = 3.4 * SET.sens * zoomK * (1 - 0.35 * P.ads);
