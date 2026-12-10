@@ -218,10 +218,10 @@ function tfbm(x, y, p, o){let s=0,a=0.5,n=0;for(let i=0;i<o;i++){s+=a*tnoise(x,y
 
 // ================= quality =================
 const QUALITY = {
-  low:    { pr: 0.6,  shadow: 1024, msaa: 0, rays: false, snow: 0.3, bloom: 0.3 },
-  medium: { pr: 0.85, shadow: 2048, msaa: 0, rays: true,  snow: 0.55, bloom: 0.4 },
-  high:   { pr: 1.0,  shadow: 2048, msaa: 2, rays: true,  snow: 0.85, bloom: 0.6 },
-  ultra:  { pr: 1.5,  shadow: 4096, msaa: 4, rays: true,  snow: 1.0, bloom: 1 }
+  low:    { pr: 0.6,  shadow: 1024, msaa: 0, rays: false, snow: 0.3, bloom: 0.3, sharp: 0.12 },
+  medium: { pr: 0.85, shadow: 3072, msaa: 0, rays: true,  snow: 0.55, bloom: 0.4, sharp: 0.2 },
+  high:   { pr: 1.0,  shadow: 4096, msaa: 2, rays: true,  snow: 0.85, bloom: 0.6, sharp: 0.16 },
+  ultra:  { pr: 1.5,  shadow: 4096, msaa: 4, rays: true,  snow: 1.0, bloom: 1, sharp: 0.1 }
 };
 let qName = 'medium';
 try { const s = localStorage.getItem('whiteout-q2'); if (s && QUALITY[s]) qName = s; } catch (e) {}
@@ -233,7 +233,7 @@ const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPrefer
 const isW2 = renderer.capabilities.isWebGL2;
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = qName === 'ultra' || qName === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+renderer.shadowMap.type = qName === 'low' ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.NoToneMapping; // tone mapping happens in the final pass
 renderer.outputEncoding = THREE.LinearEncoding;
 renderer.setClearColor(0x000000, 0);
@@ -313,10 +313,15 @@ const skyMat = new THREE.ShaderMaterial({
       if (d.y > 0.0) {
         vec2 uv = d.xz / (d.y + 0.1) * 0.9 + vec2(time * 0.003, time * 0.0015);
         float cl = fb(uv * 1.3);
-        float cov = smoothstep(0.5, 0.82, cl) * smoothstep(0.0, 0.18, d.y);
+        float cls = fb((uv + normalize(sunDir.xz + 1e-4) * 0.07) * 1.3);
+        float cov = smoothstep(0.48, 0.8, cl) * smoothstep(0.0, 0.18, d.y);
+        float dens = smoothstep(0.55, 0.95, cl);
         float thin = smoothstep(0.42, 0.62, fb(uv * 3.1 + 5.0)) * 0.35 * smoothstep(0.0, 0.25, d.y);
-        vec3 cc = mix(vec3(0.62, 0.68, 0.78), sc * 2.4, pow(sd, 4.0) * 0.9);
-        c = mix(c, cc, clamp(cov * 0.85 + thin * 0.4, 0.0, 1.0));
+        float lightT = clamp(1.0 - (cls - cl) * 4.0, 0.3, 1.2);
+        vec3 cc = mix(vec3(0.46, 0.52, 0.63), vec3(0.93, 0.95, 0.99), lightT);
+        cc = mix(cc, cc * vec3(0.74, 0.79, 0.88), dens * 0.65);
+        cc += sc * (pow(sd, 4.0) * 0.9 + pow(sd, 12.0) * 2.2 * (1.0 - dens) * cov) * (0.6 + 0.4 * lightT);
+        c = mix(c, cc, clamp(cov * 0.9 + thin * 0.4, 0.0, 1.0));
       }
       vec3 ground = envMode > 0.5 ? vec3(0.62, 0.66, 0.74) : hor;
       c = mix(c, ground, smoothstep(0.02, -0.04, d.y));
@@ -532,11 +537,23 @@ function treesNear(x, z, out){ out.length = 0; const ix = Math.floor(x / 8), iz 
   const uv = tGeo.attributes.uv; // uv already 0..1 across the plane
 }
 const shaderTime = { value: 0 };
+const CLOUD_GLSL = `uniform float uTime;
+float cH(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float cN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f); return mix(mix(cH(i), cH(i+vec2(1.,0.)), f.x), mix(cH(i+vec2(0.,1.)), cH(i+vec2(1.,1.)), f.x), f.y); }
+float cloudShade(vec3 wp){ vec2 p = (wp.xz + vec2(${(-SUN_DIR.x/SUN_DIR.y).toFixed(4)}, ${(-SUN_DIR.z/SUN_DIR.y).toFixed(4)}) * (260.0 - wp.y)) * 0.0042 + vec2(uTime * 0.012, uTime * 0.005);
+  float n = cN(p) * 0.55 + cN(p * 2.07 + 3.1) * 0.3 + cN(p * 4.3 + 7.7) * 0.15; return mix(1.0, 0.38, smoothstep(0.5, 0.72, n)); }`;
+const CLOUD_APPLY = (v) => `{ float csh = cloudShade(${v}); reflectedLight.directDiffuse *= csh; reflectedLight.directSpecular *= csh; }
+#include <lights_fragment_end>`;
+const DETAIL_N = `vec3 mapN = texture2D( normalMap, vUv ).xyz * 2.0 - 1.0;
+  { vec3 dN = texture2D( normalMap, vUv * 7.31 + 0.37 ).xyz * 2.0 - 1.0; float dF = 1.0 - smoothstep(2.5, 28.0, length(vViewPosition)); mapN = normalize(vec3(mapN.xy + dN.xy * 0.85 * dF, mapN.z)); }`;
 const snowMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72, metalness: 0, normalMap: snowNormal, normalScale: new THREE.Vector2(0.55, 0.55), envMapIntensity: 1 });
 snowMat.onBeforeCompile = sh => {
   sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWPos;')
     .replace('#include <project_vertex>', '#include <project_vertex>\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
-  sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vWPos;')
+  sh.uniforms.uTime = shaderTime;
+  sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\n' + CLOUD_GLSL)
+    .replace('#include <lights_fragment_end>', CLOUD_APPLY('vWPos'))
+    .replace('vec3 mapN = texture2D( normalMap, vUv ).xyz * 2.0 - 1.0;', DETAIL_N)
     .replace('#include <fog_fragment>', `{
       vec3 cell = floor(vWPos * 28.0);
       float hs = fract(sin(dot(cell, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
@@ -554,11 +571,13 @@ terrain.receiveShadow = true;
 scene.add(terrain);
 
 // ================= trees: geometry =================
+const SUNV = { value: new THREE.Vector3(0, 1, 0) };
 function addWind(mat, depth){
   const prev = mat.onBeforeCompile;
   mat.onBeforeCompile = sh => {
     sh.uniforms.uTime = shaderTime;
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime;')
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime;' + (depth ? '' : '\nvarying vec3 vCW;'))
+      .replace('#include <project_vertex>', '#include <project_vertex>' + (depth ? '' : '\n#ifdef USE_INSTANCING\nvCW = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;\n#else\nvCW = (modelMatrix * vec4(transformed, 1.0)).xyz;\n#endif'))
       .replace('#include <begin_vertex>', `#include <begin_vertex>
       #ifdef USE_INSTANCING
         float wPh = instanceMatrix[3].x * 0.21 + instanceMatrix[3].z * 0.17;
@@ -576,7 +595,13 @@ function addWind(mat, depth){
         #ifndef A2C
         if (diffuseColor.a < 0.5) discard;
         diffuseColor.a = 1.0;
-        #endif`);
+        #endif`).replace('#include <common>', '#include <common>\nuniform vec3 uSunV;\nvarying vec3 vCW;\n' + CLOUD_GLSL)
+      .replace('#include <lights_fragment_end>', CLOUD_APPLY('vCW'))
+      .replace('#include <output_fragment>', `{ vec3 tv = -normalize(vViewPosition); float bl = pow(max(dot(tv, uSunV), 0.0), 3.0);
+        float rim = 1.0 - abs(dot(normalize(vNormal), normalize(vViewPosition)));
+        outgoingLight += diffuseColor.rgb * vec3(1.0, 0.82, 0.6) * (bl * 1.6 + bl * rim * 1.2) * (0.35 + 0.65 * smoothstep(0.0, 0.2, uSunV.y + 0.3)); }
+        #include <output_fragment>`);
+    if (!depth) sh.uniforms.uSunV = SUNV;
     if (prev) prev(sh);
   };
 }
@@ -694,7 +719,7 @@ function rockGeometry(seed){
 const rockMat = new THREE.MeshStandardMaterial({ roughness: 0.9, metalness: 0 });
 rockMat.extensions = { derivatives: true };
 rockMat.onBeforeCompile = sh => {
-  sh.uniforms.rockAlb = { value: rockAlb };
+  sh.uniforms.rockAlb = { value: rockAlb }; sh.uniforms.uTime = shaderTime;
   sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vRWP; varying vec3 vRWN;')
     .replace('#include <project_vertex>', `
       { vec4 rwp = vec4(transformed, 1.0); vec3 rwn = objectNormal;
@@ -703,7 +728,7 @@ rockMat.onBeforeCompile = sh => {
         #endif
         vRWP = (modelMatrix * rwp).xyz; vRWN = normalize(mat3(modelMatrix) * rwn); }
       #include <project_vertex>`);
-  sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D rockAlb; varying vec3 vRWP; varying vec3 vRWN;' + GLSL_NOISE)
+  sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D rockAlb; varying vec3 vRWP; varying vec3 vRWN;' + GLSL_NOISE + CLOUD_GLSL).replace('#include <lights_fragment_end>', CLOUD_APPLY('vRWP'))
     .replace('#include <color_fragment>', `#include <color_fragment>
       vec3 rTw = pow(abs(vRWN), vec3(4.0)); rTw /= dot(rTw, vec3(1.0));
       vec3 rAlb = texture2D(rockAlb, vRWP.zy * 0.45).rgb * rTw.x + texture2D(rockAlb, vRWP.xz * 0.45).rgb * rTw.y + texture2D(rockAlb, vRWP.xy * 0.45).rgb * rTw.z;
@@ -732,6 +757,32 @@ rockMat.customProgramCacheKey = () => 'rock';
     rocks.push({ x, z, cy: y, r: Math.min(sx, sz) * 0.85, top: y + sy * 0.8, br: (sx + sy + sz) / 3 * 0.8 });
   }
   meshes.forEach((m, i) => { m.count = counts[i]; m.castShadow = true; m.receiveShadow = true; scene.add(m); });
+}
+
+// ================= ground detail: tree-base drifts, dry grass, stones, fallen twigs (own RNG so the layout is unchanged) =================
+{
+  const gr = mulberry32(51515), dmy = new THREE.Object3D();
+  // snow mounds where trunks meet the snow
+  const mg = new THREE.SphereGeometry(1, 18, 8, 0, TAU, 0, Math.PI / 2);
+  { const p = mg.attributes.position; for (let i = 0; i < p.count; i++) { const x = p.getX(i), y = p.getY(i), z = p.getZ(i), a = Math.atan2(z, x); const k = 1 + (Math.sin(a * 3 + 1.3) * 0.12 + Math.sin(a * 7) * 0.06); p.setXYZ(i, x * k, y * (0.85 + 0.25 * Math.sin(a * 2)), z * k); } mg.computeVertexNormals(); }
+  const moundMat = new THREE.MeshStandardMaterial({ color: lin(0xeef3f8), roughness: 0.72, normalMap: snowNormal, normalScale: new THREE.Vector2(0.45, 0.45) });
+  const near = trees.filter(t => t.x * t.x + t.z * t.z < 230 * 230);
+  const mounds = new THREE.InstancedMesh(mg, moundMat, near.length);
+  near.forEach((t, i) => { dmy.position.set(t.x, heightAt(t.x, t.z) - 0.06, t.z); dmy.rotation.set(0, gr() * TAU, 0); const r = (0.55 + gr() * 0.35) * t.s; dmy.scale.set(r, (0.22 + gr() * 0.12) * t.s, r * (0.85 + gr() * 0.3)); dmy.updateMatrix(); mounds.setMatrixAt(i, dmy.matrix); });
+  mounds.receiveShadow = true; mounds.castShadow = false; scene.add(mounds);
+  // half-buried stones
+  const sg = new THREE.IcosahedronGeometry(1, 2); { const p = sg.attributes.position; for (let i = 0; i < p.count; i++) { const x = p.getX(i), y = p.getY(i), z = p.getZ(i); const k = 0.8 + 0.35 * Math.abs(Math.sin(x * 3.1 + z * 2.3) * Math.cos(y * 2.7)); p.setXYZ(i, x * k, y * k * 0.7, z * k); } sg.computeVertexNormals(); }
+  const SN = 700, stones = new THREE.InstancedMesh(sg, rockMat, SN); let sn = 0;
+  for (let t = 0; t < SN * 4 && sn < SN; t++) { const a = gr() * TAU, d = 5 + Math.sqrt(gr()) * 170, x = Math.sin(a) * d, z = Math.cos(a) * d; if (fbm(x * 0.05 - 3, z * 0.05 + 8, 2) < 0.5) continue;
+    const s = 0.08 + gr() * gr() * 0.4; dmy.position.set(x, heightAt(x, z) - s * 0.35, z); dmy.rotation.set(gr() * 3, gr() * 3, gr() * 3); dmy.scale.set(s, s * (0.6 + gr() * 0.5), s * (0.8 + gr() * 0.4)); dmy.updateMatrix(); stones.setMatrixAt(sn++, dmy.matrix); }
+  stones.count = sn; stones.castShadow = true; stones.receiveShadow = true; scene.add(stones);
+  // fallen twigs and branches under the trees
+  const tg = new THREE.CylinderGeometry(0.018, 0.03, 1, 6, 1); tg.rotateZ(Math.PI / 2);
+  const tm = new THREE.MeshStandardMaterial({ map: (window.__TREE_R && window.__TREE_R.trunkMat.map) || null, color: lin(0x6b5646), roughness: 0.95 });
+  const TWN = 900, twigs = new THREE.InstancedMesh(tg, tm, TWN); let tn = 0;
+  for (const t of near) { const n = 1 + Math.floor(gr() * 3); for (let k = 0; k < n && tn < TWN; k++) { const a = gr() * TAU, d = 0.8 + gr() * 3.2 * t.s, x = t.x + Math.cos(a) * d, z = t.z + Math.sin(a) * d;
+    const L = 0.35 + gr() * 1.3; dmy.position.set(x, heightAt(x, z) + 0.005, z); dmy.rotation.set((gr() - 0.5) * 0.2, gr() * TAU, (gr() - 0.5) * 0.15); dmy.scale.set(L, 0.6 + gr() * 0.8, 0.6 + gr() * 0.8); dmy.updateMatrix(); twigs.setMatrixAt(tn++, dmy.matrix); } }
+  twigs.count = tn; twigs.castShadow = true; twigs.receiveShadow = true; scene.add(twigs);
 }
 
 // ================= cover, cabins, logs =================
@@ -938,7 +989,7 @@ function updateFx(dt){
 
 // ================= audio =================
 let AC = null, master, revIn, noiseBuf, windF, windG, hissG, muted = false;
-const SET = { sens: 1, fov: 72, inv: false, master: 1, wind: 1, voice: 1 };
+const SET = { sens: 1, fov: 72, inv: false, master: 1, wind: 1, voice: 1, gore: false };
 try { Object.assign(SET, JSON.parse(localStorage.getItem('whiteout-settings') || '{}')); } catch (e) {}
 function initAudio(){
   if (AC) { if (AC.state === 'suspended') AC.resume(); return; }
@@ -1370,12 +1421,28 @@ const ENEMY_RIFLE_SCALE = 1.0;
 // ================= characters: rig helpers =================
 const SOLDIER_CLIPS = {};
 let soldierAsset = null, soldierMat = null, soldierVisorMat = null;
+const _wM = new THREE.Matrix4(), _wM2 = new THREE.Matrix4(), _wv = V(), _wv2 = V();
+function enemyBody(e){ if (e._body !== undefined) return e._body; let b = null; e.model.traverse(o => { if (o.isSkinnedMesh && o.name.indexOf('visor') < 0 && !b) b = o; }); return e._body = b; }
+function toBind(mesh, bi, p, out){ const sk = mesh.skeleton, bone = sk.bones[bi];
+  _wM.copy(mesh.matrixWorld).invert(); _wM2.copy(mesh.bindMatrix).multiply(_wM); _wM.copy(bone.matrixWorld).invert().multiply(_wM2); _wM2.copy(sk.boneInverses[bi]).invert().multiply(_wM); _wM.copy(mesh.bindMatrixInverse).multiply(_wM2);
+  return out.copy(p).applyMatrix4(_wM); }
+function addWound(e, at, rad){ if (SET.gore) rad *= 1.45; const mesh = enemyBody(e); if (!mesh || !e._wW) return; mesh.updateMatrixWorld(true);
+  const sk = mesh.skeleton; let bi = 0, bd = 1e9; for (let i = 0; i < sk.bones.length; i++) { if (/Hand|Thumb|Index|Middle|Ring|Pinky|Toe|End/.test(sk.bones[i].name)) continue; { const me = sk.bones[i].matrixWorld.elements; if (me[0] * me[0] + me[1] * me[1] + me[2] * me[2] < 1e-9) continue; } sk.bones[i].getWorldPosition(_wv); const d = _wv.distanceToSquared(at); if (d < bd) { bd = d; bi = i; } }
+  toBind(mesh, bi, at, _wv2); const p1 = toBind(mesh, bi, _wv.copy(at).add(V(0.1, 0, 0)), V()), upm = p1.distanceTo(_wv2) / 0.1;
+  if (!e.wounds) e.wounds = []; const mx = rad * upm * (0.85 + rand() * 0.4);
+  for (const o of e.wounds) if (o.p.distanceTo(_wv2) < o.max * 0.9) { o.max = Math.min(o.max * 1.18 + mx * 0.15, o.base * 3.2); o.t = Math.min(o.t, 1.5); return; }
+  const w = { p: _wv2.clone(), r: 0, max: mx, base: mx, t: 0, upm };
+  if (e.wounds.length >= 8) e.wounds.shift(); e.wounds.push(w); }
+function updateWounds(dt){ for (const e of enemies) { if (!e.wounds || !e.wounds.length) continue; const W = e._wW; if (!W) continue;
+  for (let i = 0; i < 8; i++) { const w = e.wounds[i]; if (!w) { W[i].w = 0; continue; } w.t += dt; const grow = e.dead ? 2.2 : (e.downed ? 1.7 : 1.25); w.r = w.max * Math.min(grow, 0.35 + 0.65 * smooth(0, 6, w.t) + (e.dead ? smooth(1, 25, w.t) * 1.2 : 0)); W[i].set(w.p.x, w.p.y, w.p.z, w.r); } } }
 function makeSoldierMaterial(src, fp){
   const m = new THREE.MeshStandardMaterial({ map: src.map, normalMap: src.normalMap, roughness: 0.82, metalness: 0.0, skinning: true, envMapIntensity: fp ? 1.4 : 1 });
+  m.userData.wounds = []; for (let i = 0; i < 8; i++) m.userData.wounds.push(new THREE.Vector4(0, 0, 0, 0));
   m.onBeforeCompile = sh => {
-    sh.uniforms.camoMap = { value: snowCamo };
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float gloveMask; varying float vGlove;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlove = gloveMask;');
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D camoMap; varying float vGlove;')
+    sh.uniforms.camoMap = { value: snowCamo }; sh.uniforms.uWounds = { value: m.userData.wounds };
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float gloveMask; varying float vGlove; varying vec3 vBind;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlove = gloveMask; vBind = position;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D camoMap; uniform vec4 uWounds[8]; varying float vGlove; varying vec3 vBind;')
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.28, wWet);')
       .replace('#include <map_fragment>', `
       #ifdef USE_MAP
         vec4 texelColor = mapTexelToLinear(texture2D(map, vUv));
@@ -1393,9 +1460,22 @@ function makeSoldierMaterial(src, fp){
         o = mix(o, vec3(0.035, 0.04, 0.045), red);
         o = mix(o, vec3(0.05, 0.052, 0.047) * clamp(sl * 3.0, 0.55, 1.5), smoothstep(0.5, 0.9, vGlove));
         diffuseColor.rgb *= o;
-      #endif`);
+      #endif
+      // gunshot wounds: blood soaks outward through the fabric and runs down (bind pose is Z-up, centimetres)
+      float wWet = 0.0, wCore = 0.0;
+      for (int i = 0; i < 8; i++) { vec4 w = uWounds[i]; if (w.w <= 0.0) continue;
+        vec3 dv = vBind - w.xyz; float d = length(dv) / w.w;
+        float n1 = fract(sin(dot(floor(vBind / (w.w * 0.22 + 0.01)), vec3(12.99, 78.23, 37.72))) * 43758.55);
+        float n2 = fract(sin(dot(floor(vBind / (w.w * 0.08 + 0.01)), vec3(39.31, 11.71, 83.13))) * 23421.63);
+        wWet = max(wWet, 1.0 - smoothstep(0.5, 1.0, d + (n1 - 0.5) * 0.5 + (n2 - 0.5) * 0.18));
+        float col = fract(sin(floor(vBind.x / (w.w * 0.16 + 0.01)) * 91.7 + floor(vBind.y / (w.w * 0.16 + 0.01)) * 17.3) * 4371.3);
+        float below = (w.z - vBind.z) / w.w; float lat = length(dv.xy) / w.w;
+        wWet = max(wWet, step(0.8, col) * step(0.0, below) * (1.0 - smoothstep(0.6, 2.4 + col * 1.5, below)) * (1.0 - smoothstep(0.55, 0.85, lat)) * 0.95);
+        wCore = max(wCore, 1.0 - smoothstep(0.0, 0.2, d)); }
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.12, 0.005, 0.008), wWet * 0.94);
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.025, 0.0, 0.002), wCore * 0.9);`);
   };
-  m.customProgramCacheKey = () => 'soldier-arctic';
+  m.customProgramCacheKey = () => 'soldier-arctic-w';
   return m;
 }
 function rigOf(root){ const b = {}; root.traverse(o => { if (o.isBone || o.name.indexOf('mixamorig') === 0) b[o.name.replace('mixamorig', '')] = o; }); return b; }
@@ -1952,7 +2032,7 @@ function startRagdoll(e, dir, hitPoint, part, headshot){
   // initial velocity: the body's own motion plus the bullet
   const vel = e.vel ? e.vel.clone() : V(), dt = 1 / 60;
   for (let i = 0; i < n; i++) { R.q[i * 3] = R.p[i * 3] - vel.x * dt; R.q[i * 3 + 1] = R.p[i * 3 + 1] - vel.y * dt; R.q[i * 3 + 2] = R.p[i * 3 + 2] - vel.z * dt; }
-  ragImpulse(R, hitPoint, dir, headshot ? 4.2 : 2.6);
+  ragImpulse(R, hitPoint, dir, headshot ? 1.8 : 1.1);
   if (part === 'leg') { for (const k of ['LeftLeg', 'RightLeg']) { const i = RI[k]; R.q[i * 3] -= dir.x * 1.2 * dt; R.q[i * 3 + 2] -= dir.z * 1.2 * dt; } R.support = 0.4; }
   e.rag = R;
 }
@@ -2011,7 +2091,7 @@ function stepRagdoll(e, dt){
   for (let s = 0; s < sub; s++) {
     for (let i = 0; i < n; i++) {
       const k = i * 3, x = R.p[k], y = R.p[k + 1], z = R.p[k + 2];
-      let vx = (x - R.q[k]) * 0.995, vy = (y - R.q[k + 1]) * 0.995, vz = (z - R.q[k + 2]) * 0.995;
+      let vx = (x - R.q[k]) * 0.982, vy = (y - R.q[k + 1]) * 0.982, vz = (z - R.q[k + 2]) * 0.982;
       R.q[k] = x; R.q[k + 1] = y; R.q[k + 2] = z;
       // muscle tone fading out: the legs carry some weight for a moment, so bodies crumple instead of toppling stiffly
       const sup = (i === RI.Hips || i === RI.Spine1) ? R.support * 0.85 : 0;
@@ -2026,7 +2106,7 @@ function stepRagdoll(e, dt){
     }
   }
   for (let i = 0; i < n * 3; i++) moved = Math.max(moved, Math.abs(R.p[i] - R.q[i]));
-  if (R.t > 1.2 && moved < 0.0008) { R.still += dt; if (R.still > 0.6) R.sleep = 1; } else R.still = 0;
+  if (R.t > 0.7 && moved < 0.0016) { R.still += dt; if (R.still > 0.3) R.sleep = 1; } else R.still = 0;
   driveBones(e);
 }
 function satisfy(R, a, b, mn, mx, stiff){
@@ -2085,45 +2165,69 @@ const bloodTex = canvasTex(512, 512, (g, s) => {
   for (let i = 0; i < 70; i++) { const a = r() * TAU, d = s * (0.2 + r() * 0.24), x = c + Math.cos(a) * d, y = c + Math.sin(a) * d; g.save(); g.translate(x, y); g.rotate(a); g.fillStyle = 'rgba(' + (95 + r() * 30 | 0) + ',5,8,0.9)'; g.beginPath(); g.ellipse(0, 0, 2 + r() * 11, 1 + r() * 2.6, 0, 0, TAU); g.fill(); g.restore(); }
   for (let i = 0; i < 140; i++) { const [x, y] = at(s * 0.47, 0.6); blob(x, y, 0.8 + r() * r() * 4, 'rgba(110,6,9,0.88)'); }
 });
-const BLOOD_N = 6000; const C_MIST = new THREE.Color(0.32, 0.012, 0.012);
+const BLOOD_N = 10000; const C_MIST = new THREE.Color(0.32, 0.012, 0.012);
 const bloodMesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ map: bloodTex, transparent: true, depthWrite: false, roughness: 0.32, metalness: 0, polygonOffset: true, polygonOffsetFactor: -5, polygonOffsetUnits: -5 }), BLOOD_N);
 bloodMesh.count = 0; bloodMesh.frustumCulled = false; bloodMesh.receiveShadow = true; scene.add(bloodMesh);
+// fresh blood is bright arterial red, then darkens to maroon-brown as it soaks in and oxidises
+const BL_FRESH = new THREE.Color(1.0, 0.82, 0.82), BL_OLD = new THREE.Color(0.42, 0.3, 0.27), _blc = new THREE.Color();
+bloodMesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(BLOOD_N * 3).fill(1), 3); const bloodBorn = new Float32Array(BLOOD_N);
+const spatTex = canvasTex(512, 256, (g, w, h) => { const r = mulberry32(77); g.clearRect(0, 0, w, h);
+  // directional spatter: a dense entry cluster fanning out into elongated drops with tails along +x
+  for (let i = 0; i < 260; i++) { const t = Math.pow(r(), 0.8), x = 30 + t * (w - 60), spread = 8 + t * h * 0.38, y = h / 2 + (r() - 0.5) * 2 * spread * Math.pow(r(), 0.6);
+    const rad = Math.max(0.8, (1 - t * 0.75) * (1.5 + r() * r() * 9)), el = 1 + t * 3 * r();
+    g.fillStyle = 'rgba(' + (100 + r() * 35 | 0) + ',' + (3 + r() * 8 | 0) + ',' + (5 + r() * 7 | 0) + ',' + (0.75 + r() * 0.23).toFixed(2) + ')';
+    g.save(); g.translate(x, y); g.rotate(Math.atan2(y - h / 2, x) * 0.6); g.beginPath(); g.ellipse(0, 0, rad * el, rad, 0, 0, TAU); g.fill();
+    if (el > 1.8) { g.beginPath(); g.ellipse(rad * el * 1.6, 0, rad * 0.45, rad * 0.35, 0, 0, TAU); g.fill(); } g.restore(); }
+  g.filter = 'blur(10px)'; g.fillStyle = 'rgba(160,30,40,0.18)'; g.beginPath(); g.ellipse(w * 0.3, h / 2, w * 0.25, h * 0.22, 0, 0, TAU); g.fill(); g.filter = 'none'; });
+const SPAT_N = 4000;
+const spatMesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ map: spatTex, transparent: true, depthWrite: false, roughness: 0.3, metalness: 0, polygonOffset: true, polygonOffsetFactor: -5, polygonOffsetUnits: -5 }), SPAT_N);
+spatMesh.count = 0; spatMesh.frustumCulled = false; spatMesh.receiveShadow = true; scene.add(spatMesh); spatMesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(SPAT_N * 3).fill(1), 3); const spatBorn = new Float32Array(SPAT_N); let spatI = 0;
+function bloodSpatter(x, z, dir, len){ const i = spatI++ % SPAT_N; spatMesh.count = Math.min(spatI, SPAT_N); const yaw = Math.atan2(-dir.z, dir.x);
+  placeDecal(spatMesh, i, x + dir.x * len * 0.45, z + dir.z * len * 0.45, len, len * (0.45 + rand() * 0.25), yaw + (rand() - 0.5) * 0.35, 0.027); spatBorn[i] = time; spatMesh.setColorAt(i, BL_FRESH); spatMesh.instanceColor.needsUpdate = true; }
+let bloodAgeT = 0;
+function ageBlood(dt){ bloodAgeT -= dt; if (bloodAgeT > 0) return; bloodAgeT = 0.4;
+  const doMesh = (mesh, born, cnt) => { let ch = false; for (let i = 0; i < cnt; i++) { const a = time - born[i]; if (a < 0 || a > 75) continue; _blc.copy(BL_FRESH).lerp(BL_OLD, smooth(0, 70, a)); mesh.setColorAt(i, _blc); ch = true; } if (ch) mesh.instanceColor.needsUpdate = true; };
+  doMesh(bloodMesh, bloodBorn, bloodMesh.count); doMesh(spatMesh, spatBorn, spatMesh.count); }
 let bloodI = 0; const pools = [];
 const _bq = new THREE.Quaternion(), _bq2 = new THREE.Quaternion(), _bm = new THREE.Matrix4(), _bn = V(), _bs = V(), _bp = V();
 function placeDecal(mesh, i, x, z, sx, sz, yaw, lift){
   normalAt(x, z, _bn); _bq.setFromUnitVectors(YAX, _bn); _bq2.setFromAxisAngle(YAX, yaw); _bq.multiply(_bq2);
   _bp.set(x, heightAt(x, z) + lift, z); _bs.set(sx, 1, sz); _bm.compose(_bp, _bq, _bs); mesh.setMatrixAt(i, _bm); mesh.instanceMatrix.needsUpdate = true;
 }
-function bloodSplat(x, z, size){ const i = bloodI++ % BLOOD_N; bloodMesh.count = Math.min(bloodI, BLOOD_N); placeDecal(bloodMesh, i, x, z, size, size * (0.7 + rand() * 0.6), rand() * TAU, 0.025); return i; }
-function bloodSpray(at, dir, n){ for (let k = 0; k < n; k++) { const d = 0.5 + rand() * 1.9, sx = at.x + dir.x * d + (rand() - 0.5) * 0.5, sz = at.z + dir.z * d + (rand() - 0.5) * 0.5; bloodSplat(sx, sz, 0.1 + rand() * rand() * 0.35); } }
-function bloodPool(e){ const i = bloodSplat(e.rag ? e.rag.p[RI.Spine1 * 3] : e.pos.x, e.rag ? e.rag.p[RI.Spine1 * 3 + 2] : e.pos.z, 0.01); pools.push({ i, e, t: 0, x: 0, z: 0, s: 3.2 + rand() * 1.8, yaw: rand() * TAU }); }
+function bloodSplat(x, z, size, dir){ const i = bloodI++ % BLOOD_N; bloodMesh.count = Math.min(bloodI, BLOOD_N); const el = dir ? 1 + Math.min(Math.hypot(dir.x, dir.z) * 0.18, 1.6) : 1; placeDecal(bloodMesh, i, x, z, size * el, size * (0.7 + rand() * 0.3), dir ? Math.atan2(-dir.z, dir.x) : rand() * TAU, 0.025); bloodBorn[i] = time; bloodMesh.setColorAt(i, BL_FRESH); bloodMesh.instanceColor.needsUpdate = true; return i; }
+function bloodSpray(at, dir, n){ if (SET.gore) n *= 2; const h = Math.max(0.2, at.y - heightAt(at.x, at.z)), reach = 0.6 + h * 1.1, hd = V(dir.x, 0, dir.z); if (hd.lengthSq() < 1e-4) hd.set(1, 0, 0); hd.normalize();
+  const m = Math.max(2, Math.round(n * 0.3)); for (let k = 0; k < m; k++) { const d = reach * (0.4 + rand() * 1.1), a = (rand() - 0.5) * 0.7, dx = hd.x * Math.cos(a) - hd.z * Math.sin(a), dz = hd.x * Math.sin(a) + hd.z * Math.cos(a), dd = V(dx, 0, dz);
+    bloodSpatter(at.x + dx * d * 0.6, at.z + dz * d * 0.6, dd, 0.5 + rand() * 1.1 * Math.min(h, 1.4)); }
+  for (let k = 0; k < Math.round(n * 0.35); k++) bloodSplat(at.x + (rand() - 0.5) * 0.35, at.z + (rand() - 0.5) * 0.35, 0.04 + rand() * rand() * 0.14); }
+function bloodPool(e){ const i = bloodSplat(e.rag ? e.rag.p[RI.Spine1 * 3] : e.pos.x, e.rag ? e.rag.p[RI.Spine1 * 3 + 2] : e.pos.z, 0.01); pools.push({ i, e, t: 0, x: 0, z: 0, s: (1.7 + rand() * 1.1) * (SET.gore ? 1.8 : 1), yaw: rand() * TAU }); }
 // flying droplets: physics arcs that splat where they land
 const DROP_N = 5000, drops = [];
-const dropMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 8, 6), new THREE.MeshPhysicalMaterial({ color: new THREE.Color(0.24, 0.006, 0.01), roughness: 0.12, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.05, envMapIntensity: 1.6 }), DROP_N);
+const dropMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 8, 6), new THREE.MeshPhysicalMaterial({ color: new THREE.Color(0.42, 0.012, 0.018), emissive: new THREE.Color(0.05, 0.0, 0.002), roughness: 0.15, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.08, envMapIntensity: 1.2 }), DROP_N);
 dropMesh.count = 0; dropMesh.frustumCulled = false; scene.add(dropMesh);
 const _dm = new THREE.Matrix4(), _dq = new THREE.Quaternion(), _ds = V(), _dp = V(), _dv = V();
 function bloodBurst(at, dir, n, power){
+  if (SET.gore) { n = Math.round(n * 2.2); power *= 1.12; }
   for (let k = 0; k < n; k++) {
     if (drops.length >= DROP_N) drops.shift();
     const sp = power * (0.3 + rand() * rand() * 1.4);
-    drops.push({ p: at.clone().add(V((rand() - 0.5) * 0.2, (rand() - 0.5) * 0.3, (rand() - 0.5) * 0.2)), v: V(dir.x * sp + (rand() - 0.5) * power * 1.2, rand() * power * 0.9 + 0.5, dir.z * sp + (rand() - 0.5) * power * 1.2), r: 0.0035 + rand() * rand() * rand() * 0.022 });
+    drops.push({ p: at.clone().add(V((rand() - 0.5) * 0.12, (rand() - 0.5) * 0.2, (rand() - 0.5) * 0.12)), v: V(dir.x * sp + (rand() - 0.5) * power * 0.55, dir.y * sp * 0.5 + rand() * power * 0.35 + 0.3, dir.z * sp + (rand() - 0.5) * power * 0.55), r: 0.002 + rand() * rand() * rand() * 0.014 });
   }
 }
 function updateDrops(dt){
   for (let k = drops.length - 1; k >= 0; k--) {
     const d = drops[k]; d.v.y -= 9.8 * dt; d.v.multiplyScalar(1 - 0.6 * dt); d.p.addScaledVector(d.v, dt);
-    if (d.p.y < heightAt(d.p.x, d.p.z)) { bloodSplat(d.p.x, d.p.z, d.r * (9 + rand() * 12)); drops.splice(k, 1); }
+    if (d.p.y < heightAt(d.p.x, d.p.z)) { bloodSplat(d.p.x, d.p.z, d.r * (7 + rand() * 9), d.v); drops.splice(k, 1); }
   }
   for (let k = 0; k < drops.length; k++) { const d = drops[k], sp = d.v.length(); _dq.setFromUnitVectors(YAX, _dv.copy(d.v).divideScalar(sp || 1)); _ds.set(d.r, d.r * (1 + Math.min(sp * 0.6, 5)), d.r); _dm.compose(d.p, _dq, _ds); dropMesh.setMatrixAt(k, _dm); }
   dropMesh.count = drops.length; dropMesh.instanceMatrix.needsUpdate = true;
 }
 function updatePools(dt){
-  updateDrops(dt);
+  updateDrops(dt); ageBlood(dt); updateWounds(dt);
   for (let k = pools.length - 1; k >= 0; k--) {
     const p = pools[k]; p.t += dt;
     if (p.t < 1.5 && p.e.rag) { p.x = p.e.rag.p[RI.Spine1 * 3]; p.z = p.e.rag.p[RI.Spine1 * 3 + 2]; }
-    const s = p.s * smooth(1.2, 14, p.t) + 0.01; placeDecal(bloodMesh, p.i, p.x, p.z, s, s * 0.8, p.yaw, 0.022);
-    if (p.t > 15) pools.splice(k, 1);
+    const s = p.s * smooth(1.2, 30, p.t) * (1 - 0.3 * smooth(0, 8, p.t) * 0) + 0.01; placeDecal(bloodMesh, p.i, p.x, p.z, s, s * 0.8, p.yaw, 0.022); bloodBorn[p.i] = time - Math.max(0, p.t - 6) * 2.2;
+    if (p.t > 32) pools.splice(k, 1);
   }
 }
 const blobTex = canvasTex(128, 128, (g, s) => { const gr = g.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2); gr.addColorStop(0, 'rgba(20,26,36,0.55)'); gr.addColorStop(0.55, 'rgba(20,26,36,0.25)'); gr.addColorStop(1, 'rgba(20,26,36,0)'); g.fillStyle = gr; g.fillRect(0, 0, s, s); });
@@ -2394,7 +2498,7 @@ function explode(p, owner, fromNet){
     const d = c.distanceTo(p); if (d > 9) continue;
     const dir = c.clone().sub(p); dir.y = Math.max(dir.y, 0) + 0.9 * dir.length(); dir.normalize();
     if (!e.dead && d < 7 && !NET.client) { hitEnemy(e, 'body', d0, dir, c, (270 * (1 - d / 7)) / 38, 4); if (owner === 'enemy' && e.dead) P.kills--; }
-    if (e.rag) for (const n of [RI.Hips, RI.Spine1, RI.Neck, RI.LeftLeg, RI.RightLeg]) ragImpulse(e.rag, ragPos(e.rag, n, V()), dir, 26 * (1 - d / 9));
+    if (e.rag) for (const n of [RI.Hips, RI.Spine1, RI.Neck, RI.LeftLeg, RI.RightLeg]) ragImpulse(e.rag, ragPos(e.rag, n, V()), dir, 13 * (1 - d / 9));
   }
 }
 function updateNades(dt){
@@ -2422,10 +2526,10 @@ function enemyNade(e, dist, dt){
 
 // ================= enemy types =================
 const TYPES = {
-  rifle: { hp: 140, spd: 1, pref: [7, 12], acc: 1, dmg: 1, burst: [3, 6], cd: [0.8, 0.9], tint: 0xffffff },
-  rusher: { hp: 105, spd: 1.6, pref: [2, 3], acc: 0.8, dmg: 0.85, burst: [5, 9], cd: [0.45, 0.5], tint: 0xf2d8c4 },
-  sniper: { hp: 100, spd: 0.85, pref: [80, 30], acc: 1, dmg: 3.6, burst: [1, 1], cd: [2.8, 1.6], tint: 0xa7b0b8 },
-  heavy: { hp: 360, spd: 0.68, pref: [12, 8], acc: 0.9, dmg: 1.15, burst: [9, 15], cd: [1.0, 1.0], tint: 0x5d636b, scale: 1.13, armor: 0.45, headMul: 0.55 }
+  rifle: { hp: 100, spd: 1, pref: [7, 12], acc: 1, dmg: 1, burst: [3, 6], cd: [0.8, 0.9], tint: 0xffffff },
+  rusher: { hp: 80, spd: 1.6, pref: [2, 3], acc: 0.8, dmg: 0.85, burst: [5, 9], cd: [0.45, 0.5], tint: 0xf2d8c4 },
+  sniper: { hp: 75, spd: 0.85, pref: [80, 30], acc: 1, dmg: 3.6, burst: [1, 1], cd: [2.8, 1.6], tint: 0xa7b0b8 },
+  heavy: { hp: 220, spd: 0.68, pref: [12, 8], acc: 0.9, dmg: 1.15, burst: [9, 15], cd: [1.0, 1.0], tint: 0x5d636b, scale: 1.13, armor: 0.65, headMul: 1 }
 };
 const typeMats = {};
 let forceType = null;
@@ -2433,8 +2537,8 @@ function pickType(){ if (forceType) return forceType; const r = rand(); if (wave
 function applyType(e){
   const type = pickType(), T = TYPES[type]; e.type = type; e.T = T; e.hp = e.maxHp = T.hp; e.prefDist = T.pref[0] + rand() * T.pref[1];
   if (T.tint !== 0xffffff) {
-    if (!typeMats[type]) { typeMats[type] = makeSoldierMaterial(soldierAsset.bodySrc, false); typeMats[type].color = lin(T.tint); }
-    e.model.traverse(o => { if (o.isSkinnedMesh && o.name.indexOf('visor') < 0) o.material = typeMats[type]; });
+    const em = makeSoldierMaterial(soldierAsset.bodySrc, false); em.color = lin(T.tint); e._body = undefined; e.wounds = []; e._wW = em.userData.wounds;
+    e.model.traverse(o => { if (o.isSkinnedMesh && o.name.indexOf('visor') < 0) o.material = em; });
   }
   if (T.scale) e.g.scale.setScalar(T.scale);
   if (type === 'sniper') {
@@ -3146,7 +3250,7 @@ function rpgNuke(p){
     const d = c.distanceTo(p); if (d > R + 8) continue;
     const dir = c.clone().sub(p); dir.y = Math.max(dir.y, 0) + 0.8 * dir.length(); dir.normalize();
     if (!e.dead && d < R) hitEnemy(e, d < 6 ? 'head' : 'body', c.distanceTo(P.pos), dir, c, 999, 8, { ap: true, oneshot: true });
-    if (e.rag) for (const n of [RI.Hips, RI.Spine1, RI.Neck, RI.LeftLeg, RI.RightLeg]) ragImpulse(e.rag, ragPos(e.rag, n, V()), dir, 80 * (1 - d / (R + 8)));
+    if (e.rag) for (const n of [RI.Hips, RI.Spine1, RI.Neck, RI.LeftLeg, RI.RightLeg]) ragImpulse(e.rag, ragPos(e.rag, n, V()), dir, 42 * (1 - d / (R + 8)));
     if (d < R) { bloodBurst(c, dir, 70, 10); bloodSpray(c, dir, 14); }
   }
   const d0 = p.distanceTo(P.pos), k = clamp(1 - d0 / 90, 0, 1);
@@ -3204,7 +3308,7 @@ function updateTrails(){
     const i = trailI++ % TRAIL_N; trailMesh.count = Math.min(trailI, TRAIL_N); placeDecal(trailMesh, i, mx, mz, 0.6, len, yaw, 0.014);
     // blood smear while the body is still bleeding
     const bleed = clamp(1 - e.deadT / 40, 0, 1);
-    if (rand() < 0.85 * bleed) { const bi = bloodI++ % BLOOD_N; bloodMesh.count = Math.min(bloodI, BLOOD_N); placeDecal(bloodMesh, bi, mx + (rand() - 0.5) * 0.12, mz + (rand() - 0.5) * 0.12, 0.18 + rand() * 0.22 * bleed, len * (0.8 + rand() * 0.4), yaw + (rand() - 0.5) * 0.25, 0.02); }
+    if (rand() < 0.85 * bleed) { const bi = bloodI++ % BLOOD_N; bloodMesh.count = Math.min(bloodI, BLOOD_N); placeDecal(bloodMesh, bi, mx + (rand() - 0.5) * 0.12, mz + (rand() - 0.5) * 0.12, 0.18 + rand() * 0.22 * bleed, len * (0.8 + rand() * 0.4), yaw + (rand() - 0.5) * 0.25, 0.02); bloodBorn[bi] = time; bloodMesh.setColorAt(bi, BL_FRESH); bloodMesh.instanceColor.needsUpdate = true; }
     if (d > 0.6 && rand() < 0.5) puff(V(x, gy + 0.1, z), C_SNOW, 0.25 + rand() * 0.2, 0.7, V(dx * 0.5, 0.6, dz * 0.5), 1.5, 0.6, 0.9);
     e.trail.x = x; e.trail.z = z;
   }
@@ -3618,6 +3722,7 @@ function updateEnemiesNet(dt){
     try { updateEnemy(e, dt); }
     catch (err) {
       glitch('enemy', err);
+      if (e.dead && !e.isDuel) { if (e.rag) e.rag.sleep = 1; e.collapse = false; continue; }
       if (e.isDuel) { e.pos.set(0, -500, 0); if (e.g) { e.g.visible = false; e.g.position.copy(e.pos); } }
       else if (typeof removeEnemyNow === 'function') removeEnemyNow(e);
     }
@@ -3638,13 +3743,158 @@ const gibMats = [
   new THREE.MeshStandardMaterial({ color: new THREE.Color(0.78, 0.74, 0.66), roughness: 0.55 })
 ];
 const _gN = V();
-function spawnGib(p, dir, i){
+function spawnGib(p, dir, i, spd = 1){
   const kind = i < 7 ? 2 : i < 16 ? 1 : 0;
   const m = new THREE.Mesh(gibGeos[i % 3], gibMats[kind]), s = (kind === 2 ? 0.016 : 0.022) + rand() * 0.032;
   m.scale.set(s, s * (0.6 + rand() * 0.6), s); m.position.copy(p).add(V((rand() - 0.5) * 0.1, (rand() - 0.5) * 0.1, (rand() - 0.5) * 0.1)); m.castShadow = true; scene.add(m);
-  gibs.push({ m, s, rest: false, v: V(dir.x * (2 + rand() * 6) + (rand() - 0.5) * 5, 1.5 + rand() * 5.5, dir.z * (2 + rand() * 6) + (rand() - 0.5) * 5), spin: V(rand() * 24 - 12, rand() * 24 - 12, rand() * 24 - 12) });
-  if (gibs.length > 400) { scene.remove(gibs[0].m); gibs.shift(); }
+  gibs.push({ m, s, rest: false, v: V(dir.x * (2 + rand() * 6) + (rand() - 0.5) * 5, 1.5 + rand() * 5.5, dir.z * (2 + rand() * 6) + (rand() - 0.5) * 5).multiplyScalar(spd), spin: V(rand() * 24 - 12, rand() * 24 - 12, rand() * 24 - 12) });
+  if (gibs.length > 900) { scene.remove(gibs[0].m); gibs.shift(); }
 }
+
+// ================= corpse damage: wounds keep opening, flesh breaks off, limbs come away =================
+const PIECES = [];
+const SEVER_HP = { LeftForeArm: 70, RightForeArm: 70, LeftArm: 115, RightArm: 115, LeftLeg: 90, RightLeg: 90, LeftUpLeg: 150, RightUpLeg: 150, Head: 85, Spine1: 650 };
+const REGION_OF = { LeftForeArm: 'LeftForeArm', LeftHand: 'LeftForeArm', RightForeArm: 'RightForeArm', RightHand: 'RightForeArm', LeftArm: 'LeftArm', RightArm: 'RightArm',
+  LeftLeg: 'LeftLeg', LeftFoot: 'LeftLeg', LeftToeBase: 'LeftLeg', RightLeg: 'RightLeg', RightFoot: 'RightLeg', RightToeBase: 'RightLeg', LeftUpLeg: 'LeftUpLeg', RightUpLeg: 'RightUpLeg',
+  Head: 'Head', HeadTop_End: 'Head', Neck: 'Head', Hips: 'Spine1', Spine1: 'Spine1' };
+const SEVER_UP = { LeftForeArm: ['LeftArm', 'Spine1'], RightForeArm: ['RightArm', 'Spine1'], LeftArm: ['Spine1'], RightArm: ['Spine1'], Head: ['Spine1'], LeftLeg: ['LeftUpLeg'], RightLeg: ['RightUpLeg'], LeftUpLeg: [], RightUpLeg: [], Spine1: [] };
+const _cv = V(), _pp = V(), _ps = V(), _pq = new THREE.Quaternion(), _pq2 = new THREE.Quaternion();
+const goneR = (e, r) => !!(e.severed && (e.severed[r] || SEVER_UP[r].some(a => e.severed[a])));
+function wetThud(p, big){ if (!AC) return; const dd = p.distanceTo(P.pos), g = clamp(1 - dd / 70, 0.05, 1) * (big ? 1 : 0.6); noiseHit(AC.currentTime, { f: 300, type: 'lowpass', gain: 0.8 * g, dur: 0.2 }); noiseHit(AC.currentTime + 0.012, { f: 1300, type: 'bandpass', q: 0.9, gain: 0.35 * g, dur: 0.13 }); }
+function corpseHit(e, part, dir, at, mul, ammo){
+  if (!e.bones || (ammo && ammo.noBlood)) return;
+  if (!e.cdmg) e.cdmg = {}; if (!e.severed) e.severed = {};
+  const dmg = (part === 'head' ? 160 : 50) * mul;
+  let reg = 'Spine1', bd = 1e9;
+  if (e.rag) for (let i = 0; i < RAG.length; i++) { const d = ragPos(e.rag, i, _cv).distanceToSquared(at); if (d < bd) { bd = d; reg = REGION_OF[RAG[i]] || 'Spine1'; } }
+  let redir = false; if (goneR(e, reg)) { if (reg !== 'Spine1' && !goneR(e, 'Spine1')) { reg = 'Spine1'; redir = true; } else return; }
+  e.cdmg[reg] = (e.cdmg[reg] || 0) + dmg * (redir ? 0.35 : 1);
+  addWound(e, at, 0.08 + Math.min(0.09, e.cdmg[reg] / 2500));
+  // flesh tears away with every round
+  const n = dmg > 60 ? Math.min(6, Math.floor(dmg / 40)) : (rand() < dmg / 90 ? 1 : 0); for (let i = 0; i < n; i++) spawnGib(at, dir, 7 + Math.floor(rand() * 22), 0.3 + rand() * 0.2);
+  if (rand() < 0.05) spawnGib(at, dir, Math.floor(rand() * 7), 0.3);
+  bloodBurst(at, V(dir.x * 0.4, 0.8, dir.z * 0.4).normalize(), 18, 2.2);
+  if (rand() < 0.35) wetThud(at, false);
+  const th = SEVER_HP[reg] * (e.type === 'heavy' ? 1.35 : 1) * (SET.gore ? 0.4 : 1);
+  if (SET.gore) { for (let i = 0; i < 5; i++) spawnGib(at, dir, 7 + Math.floor(rand() * 22), 0.4 + rand() * 0.4); bloodSpray(at, V(dir.x, 0, dir.z), 20); }
+  if (e.cdmg[reg] >= th) sever(e, reg, dir);
+  // a big blast takes several pieces at once
+  if (dmg > 250) for (const r of ['LeftForeArm', 'RightForeArm', 'LeftLeg', 'RightLeg', 'Head']) if (!goneR(e, r) && rand() < 0.45) sever(e, r, V(dir.x + (rand() - 0.5), 0.4, dir.z + (rand() - 0.5)).normalize());
+}
+function sever(e, reg, dir){
+  if (!e.severed) e.severed = {}; if (goneR(e, reg)) return; const bone = e.bones[reg]; if (!bone) return;
+  e.g.updateMatrixWorld(true); const jp = bone.getWorldPosition(V());
+  makePiece(e, reg, dir, jp);
+  e.severed[reg] = true; bone.scale.setScalar(0.001); if (reg === 'Head' || reg === 'Spine1') e.headless = true;
+  addWound(e, jp, reg === 'Spine1' ? 0.24 : 0.15);
+  bloodSpray(jp, dir, reg === 'Spine1' ? 50 : 26); bloodBurst(jp, dir, reg === 'Spine1' ? 320 : 150, 5.5);
+  for (let i = 0; i < (reg === 'Spine1' ? 22 : 9); i++) spawnGib(jp, dir, i < 2 ? i : 7 + i, 0.45);
+  for (let i = 0; i < 6; i++) puff(jp.clone(), C_MIST, 0.2 + rand() * 0.3, 0.6 + rand() * 0.5, V(dir.x * (1 + rand() * 2) + (rand() - 0.5), rand() * 1.2, dir.z * (1 + rand() * 2) + (rand() - 0.5)), -0.15, 0.6, 1.2);
+  wetThud(jp, true);
+  // the stump keeps pumping for a few seconds, weaker each time
+  for (let k = 1; k <= 10; k++) setTimeout(() => { if (!e.g.parent) return; bone.getWorldPosition(_cv); bloodBurst(_cv.clone(), V(rand() - 0.5, 0.6, rand() - 0.5).normalize(), Math.max(4, 34 - k * 3), Math.max(0.6, 2.4 - k * 0.17)); if (k % 3 === 0) bloodSplat(_cv.x + (rand() - 0.5) * 0.3, _cv.z + (rand() - 0.5) * 0.3, 0.2 + rand() * 0.25); }, k * 260);
+}
+// the detached part is its own copy of the soldier, posed exactly like the body, with everything else folded away into the joint
+function makePiece(e, reg, dir, joint){
+  if (!soldierAsset) return;
+  const model = THREE.SkeletonUtils.clone(soldierAsset.scene), body = enemyBody(e);
+  model.traverse(o => { if (o.isSkinnedMesh) { if (o.name.indexOf('visor') >= 0) { o.material = soldierVisorMat; o.visible = (reg === 'Head' || reg === 'Spine1') && !e.headless; } else o.material = body ? body.material : soldierMat; o.castShadow = true; o.receiveShadow = true; o.frustumCulled = false; } });
+  const holder = new THREE.Group(); holder.add(model); scene.add(holder); holder.updateMatrixWorld(true);
+  const src = {}; e.g.traverse(o => { if (o.isBone) src[o.name] = o; });
+  const sub = new Set(); e.bones[reg].traverse(o => { if (o.isBone) sub.add(o.name); });
+  const center = V(); let nc = 0; for (const nm of sub) { const b = src[nm]; if (b && b.scale.x > 0.01) { center.add(b.getWorldPosition(_cv)); nc++; } } if (!nc) center.copy(joint); else center.divideScalar(nc);
+  const piece = new THREE.Group(); piece.position.copy(center); scene.add(piece); piece.updateMatrixWorld(true);
+  const bones = []; model.traverse(o => { if (o.isBone) bones.push(o); });
+  for (const b of bones) piece.attach(b);
+  for (const b of bones) { const sb = src[b.name]; if (!sb) { b.scale.setScalar(0.001); b.position.copy(joint).sub(center); continue; }
+    sb.matrixWorld.decompose(_pp, _pq, _ps); b.position.copy(_pp).sub(center); b.quaternion.copy(_pq); b.scale.copy(_ps);
+    if (!sub.has(b.name)) { b.position.copy(joint).sub(center); b.scale.setScalar(0.001); } }
+  const heavy = reg === 'Spine1', sp = heavy ? 1.6 : 2.5 + rand() * 3;
+  PIECES.push({ g: piece, holder, v: V(dir.x * sp + (rand() - 0.5) * 1.5, (heavy ? 1.2 : 2) + rand() * 2.5, dir.z * sp + (rand() - 0.5) * 1.5), w: V(rand() - 0.5, rand() - 0.5, rand() - 0.5).multiplyScalar(heavy ? 5 : 16), r: heavy ? 0.16 : reg.indexOf('Up') >= 0 ? 0.08 : 0.055, rest: false, t: 0, bleed: (heavy ? 6 : 2.5) * (SET.gore ? 3.5 : 1) });
+  while (PIECES.length > 90) removePiece(PIECES[0]);
+}
+function removePiece(p){ scene.remove(p.g); scene.remove(p.holder); p.holder.traverse(o => { if (o.isSkinnedMesh && o.skeleton && o.skeleton.boneTexture) { o.skeleton.boneTexture.dispose(); o.skeleton.boneTexture = null; } }); const i = PIECES.indexOf(p); if (i >= 0) PIECES.splice(i, 1); }
+const _wq = new THREE.Quaternion(), _wa = V();
+function updatePieces(dt){
+  for (const p of PIECES) {
+    p.t += dt;
+    if (!p.rest) {
+      p.v.y -= 9.8 * dt; p.g.position.addScaledVector(p.v, dt);
+      const wl = p.w.length(); if (wl > 1e-4) { _wq.setFromAxisAngle(_wa.copy(p.w).divideScalar(wl), wl * dt); p.g.quaternion.premultiply(_wq); }
+      const gp = p.g.position, gy = heightAt(gp.x, gp.z) + p.r;
+      if (gp.y < gy) { gp.y = gy;
+        if (p.v.y < -1.6) { p.v.y *= -0.22; p.v.x *= 0.5; p.v.z *= 0.5; p.w.multiplyScalar(0.45); bloodSplat(gp.x, gp.z, 0.22 + rand() * 0.3); snowHit(gp, null); }
+        else { p.v.multiplyScalar(0.8); p.w.multiplyScalar(0.7); if (p.v.lengthSq() < 0.05 && p.w.lengthSq() < 0.3) { p.rest = true; bloodPoolAt(gp.x, gp.z, p.r > 0.1 ? 1.6 : 0.6); } } }
+    }
+    if (p.t < p.bleed && rand() < dt * 14) bloodBurst(p.g.position.clone(), V(rand() - 0.5, 0.15, rand() - 0.5).normalize(), 3, 0.8);
+  }
+}
+function bloodPoolAt(x, z, s){ const i = bloodSplat(x, z, 0.01); pools.push({ i, e: { rag: null }, t: 0, x, z, s, yaw: rand() * TAU }); }
+// agonal twitches: hands and feet jerk a few times in the first seconds after death
+function deathTwitch(e, dt){
+  if (!e.rag || e.deadT > 3.2 || e.headless && e.deadT > 1.5) return;
+  e.twT = (e.twT || 0.3) - dt; if (e.twT > 0) return; e.twT = 0.1 + rand() * 0.4;
+  const k = 1 - e.deadT / 3.2, names = ['LeftHand', 'RightHand', 'LeftFoot', 'RightFoot', 'LeftForeArm', 'RightForeArm', 'Head'], i = RI[names[(rand() * names.length) | 0]], R = e.rag, h = 1 / 60;
+  R.q[i * 3] -= (rand() - 0.5) * 1.6 * k * h; R.q[i * 3 + 1] -= (0.3 + rand() * 0.9) * k * h; R.q[i * 3 + 2] -= (rand() - 0.5) * 1.6 * k * h; R.sleep = 0; R.still = 0;
+}
+
+// ================= ultragore: the body bursts apart on death =================
+const UG_LIMBS = ['LeftArm', 'RightArm', 'LeftUpLeg', 'RightUpLeg', 'LeftForeArm', 'RightForeArm', 'LeftLeg', 'RightLeg'];
+function ultraExplode(e, dir, at){
+  if (!e.bones || !e.g || !e.bones.Spine1) return;
+  e.g.updateMatrixWorld(true);
+  const c = e.bones.Spine1.getWorldPosition(V()), hd = V(dir.x, 0, dir.z); if (hd.lengthSq() < 1e-4) hd.set(1, 0, 0); hd.normalize();
+  const out = () => V(hd.x * 0.7 + (rand() - 0.5) * 1.8, 0.45 + rand() * 0.9, hd.z * 0.7 + (rand() - 0.5) * 1.8).normalize();
+  // the head bursts or comes off whole
+  if (e.bones.Head && !goneR(e, 'Head')) {
+    if (rand() < 0.55) { const hp = e.bones.Head.getWorldPosition(V()); e.bones.Head.scale.setScalar(0.001); e.headless = true; if (!e.severed) e.severed = {}; e.severed.Head = true;
+      bloodBurst(hp, V(0, 1, 0), 500, 7); for (let i = 0; i < 30; i++) spawnGib(hp, out(), i, 0.8 + rand() * 0.5); }
+    else sever(e, 'Head', V(hd.x * 0.4, 1, hd.z * 0.4).normalize());
+  }
+  // limbs tear off: whole arms and legs, or just the lower halves
+  const order = UG_LIMBS.slice(0, 4); let n = 0;
+  for (const r of order) { if (rand() < 0.82) { sever(e, rand() < 0.55 ? r : UG_LIMBS[UG_LIMBS.indexOf(r) + 4], out()); n++; } }
+  if (!n) sever(e, UG_LIMBS[4 + ((rand() * 4) | 0)], out());
+  // sometimes the torso rips in half at the waist
+  if (rand() < 0.5) sever(e, 'Spine1', V(hd.x * 0.6, 0.9, hd.z * 0.6).normalize());
+  // a fountain of blood in every direction
+  for (let k = 0; k < 8; k++) { const a = k / 8 * TAU + rand() * 0.4, d = V(Math.cos(a), 0.35 + rand() * 0.6, Math.sin(a)).normalize(); bloodBurst(c, d, 140, 6.5 + rand() * 3); bloodSpray(c, d, 22); }
+  bloodBurst(c, V(0, 1, 0), 260, 8);
+  for (let k = 0; k < 6; k++) { const a = rand() * TAU, r = 0.4 + rand() * 1.8; bloodPoolAt(c.x + Math.cos(a) * r, c.z + Math.sin(a) * r, 1.1 + rand() * 1.9); }
+  bloodPoolAt(c.x, c.z, 3.4 + rand() * 1.2);
+  for (let i = 0; i < 26; i++) { const a = rand() * TAU, r = 0.6 + rand() * 4; bloodSplat(c.x + Math.cos(a) * r, c.z + Math.sin(a) * r, 0.25 + rand() * 0.55, V(Math.cos(a), 0, Math.sin(a))); }
+  // chunks of meat, bone and organ everywhere
+  for (let i = 0; i < 90; i++) spawnGib(c.clone().add(V((rand() - 0.5) * 0.4, (rand() - 0.2) * 0.8, (rand() - 0.5) * 0.4)), out(), i < 14 ? i : 7 + Math.floor(rand() * 30), 0.7 + rand() * 0.7);
+  for (let i = 0; i < 30; i++) puff(c.clone(), C_MIST, 0.4 + rand() * 0.8, 1 + rand() * 1.2, V((rand() - 0.5) * 6 + hd.x * 2, rand() * 3, (rand() - 0.5) * 6 + hd.z * 2), -0.35, 0.85, 1.7);
+  addWound(e, c, 0.3); addWound(e, at, 0.25);
+  if (e.rag) ragImpulse(e.rag, c, V(hd.x * 0.3, 1, hd.z * 0.3).normalize(), 2.2);
+  wetThud(c, true); setTimeout(() => wetThud(c, true), 70);
+  if (AC) { const dd = c.distanceTo(P.pos), g = clamp(1 - dd / 110, 0.08, 1); noiseHit(AC.currentTime, { f: 220, type: 'lowpass', gain: 1.1 * g, dur: 0.35 }); noiseHit(AC.currentTime + 0.02, { f: 1200, type: 'bandpass', q: 0.7, gain: 0.55 * g, dur: 0.3 }); }
+  // what's left keeps gushing for a while
+  for (let k = 1; k <= 40; k++) setTimeout(() => { if (!e.g.parent || !e.rag) return; const wp = ragPos(e.rag, k % 2 ? RI.Spine1 : RI.Hips, V()).add(V(0, 0.1, 0)); bloodBurst(wp, V(rand() - 0.5, 0.7, rand() - 0.5).normalize(), Math.max(8, 60 - k * 1.3), Math.max(1, 4 - k * 0.07)); if (k % 6 === 0) bloodSplat(wp.x + (rand() - 0.5) * 0.8, wp.z + (rand() - 0.5) * 0.8, 0.5 + rand() * 0.6); }, k * 150);
+  // close enough and it hits the lens
+  const toC = c.clone().sub(camera.position), dc = toC.length(); camera.getWorldDirection(_cv);
+  if (dc < 7 && toC.normalize().dot(_cv) > 0.2) lensBlood(clamp(1.3 - dc / 7, 0.25, 1));
+}
+const ugLens = document.createElement('canvas'); ugLens.id = 'ugLens';
+ugLens.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;pointer-events:none;opacity:0';
+{ const hud = document.getElementById('hud'); if (hud && hud.parentNode) hud.parentNode.insertBefore(ugLens, hud); else document.body.appendChild(ugLens); }
+let ugLensT = null;
+function lensBlood(k){
+  const w = ugLens.width = Math.round(innerWidth / 2), h = ugLens.height = Math.round(innerHeight / 2), g = ugLens.getContext('2d');
+  const blobs = Math.round(6 + 16 * k);
+  for (let i = 0; i < blobs; i++) {
+    const edge = rand() < 0.7, x = edge ? (rand() < 0.5 ? rand() * w * 0.3 : w - rand() * w * 0.3) : w * (0.2 + rand() * 0.6), y = rand() * h * (edge ? 1 : 0.7), r = (8 + rand() * 46) * (0.5 + k);
+    const gr = g.createRadialGradient(x, y, 0, x, y, r); gr.addColorStop(0, 'rgba(70,0,4,0.95)'); gr.addColorStop(0.6, 'rgba(110,4,8,0.8)'); gr.addColorStop(1, 'rgba(120,6,10,0)');
+    g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, TAU); g.fill();
+    // runs that drip down the lens
+    if (rand() < 0.75) { const dw = 2 + rand() * r * 0.22, dl = r * (1 + rand() * 4); g.fillStyle = 'rgba(85,2,6,0.85)'; g.fillRect(x - dw / 2, y, dw, dl); g.beginPath(); g.arc(x, y + dl, dw * 0.8, 0, TAU); g.fill(); }
+    for (let j = 0; j < 6; j++) { g.fillStyle = 'rgba(90,2,6,0.9)'; g.beginPath(); g.arc(x + (rand() - 0.5) * r * 3, y + (rand() - 0.5) * r * 3, 1 + rand() * 3.5, 0, TAU); g.fill(); }
+  }
+  ugLens.style.transition = 'none'; ugLens.style.opacity = String(Math.min(1, 0.55 + k * 0.45));
+  clearTimeout(ugLensT); ugLensT = setTimeout(() => { ugLens.style.transition = 'opacity 3.2s ease-in'; ugLens.style.opacity = '0'; }, 700 + k * 900);
+}
+
 function headExplode(e, dir, at, force){
   const hp = e.bones.Head.getWorldPosition(V()).add(V(0, 0.08, 0));
   e.bones.Head.scale.setScalar(0.001); e.headless = true;
@@ -3666,10 +3916,11 @@ function headlessStand(e, dt){
   if (c.t <= 0) {
     e.collapse = null;
     startRagdoll(e, c.dir, c.at, 'body', true);
-    if (e.rag && c.force > 1) ragImpulse(e.rag, c.at, c.dir, 2 * (c.force - 1));
+    if (e.rag && c.force > 1) ragImpulse(e.rag, c.at, c.dir, 0.8 * (c.force - 1));
   }
 }
 function updateGibs(dt){
+  updatePieces(dt);
   for (const g of gibs) {
     if (g.rest) continue;
     g.v.y -= 9.8 * dt; g.m.position.addScaledVector(g.v, dt);
@@ -3700,7 +3951,7 @@ function sanitizeWorld(){
     const e = enemies[i];
     let bad = !isFinite(e.pos.x + e.pos.y + e.pos.z);
     if (!bad && e.rag) for (let k = 0; k < e.rag.p.length; k += 3) if (!isFinite(e.rag.p[k])) { bad = true; break; }
-    if (bad) { if (e.isDuel) { e.pos.set(0, -500, 0); if (e.g) { e.g.visible = false; e.g.position.copy(e.pos); } } else removeEnemyNow(e); }
+    if (bad) { if (e.isDuel) { e.pos.set(0, -500, 0); if (e.g) { e.g.visible = false; e.g.position.copy(e.pos); } } else if (!e.dead) removeEnemyNow(e); }
   }
   if (gibs.length > 60) for (const g of gibs.splice(0, gibs.length - 60)) scene.remove(g.m);
   if (!isFinite(P.pos.x + P.pos.y + P.pos.z)) { P.pos.set(0, heightAt(0, 0), 0); P.vel.set(0, 0, 0); }
@@ -3714,6 +3965,7 @@ function clearCorpses(){
     disposeSoldier(e); enemies.splice(i, 1);
   }
   for (const g of gibs) scene.remove(g.m); gibs.length = 0;
+  while (PIECES.length) removePiece(PIECES[0]);
   resetAxes();
 }
 
@@ -4128,15 +4380,18 @@ function hitEnemy(e, part, dist, dir, at, mul = 1, force = 1, ammo = null){
   if (NET.client && !e.netApply && !e.isAvatar) { netInterceptHit(e, part, dist, dir, at, mul, force, ammo); return; }
   const armored = e.T && e.T.armor && part !== 'head' && !e.dead && !(ammo && ammo.ap);
   if (armored) { for (let i = 0; i < 4; i++) puff(at, C_SPARK, 0.03, 0.12, V((rand() - 0.5) * 5 - dir.x * 2, rand() * 3, (rand() - 0.5) * 5 - dir.z * 2), 8, 1, 0.3); if (AC) sndClick(AC.currentTime, 5200, 0.1); bloodSpray(at, dir, 2); bloodBurst(at, dir, 25, 3); }
-  else if (!(ammo && ammo.noBlood)) { bloodSpray(at, dir, part === 'head' ? 22 : 14); bloodBurst(at, dir, part === 'head' ? 340 : 190, 6); for (let i = 0; i < 4; i++) puff(at.clone(), C_MIST, 0.22 + rand() * 0.25, 0.5 + rand() * 0.4, V(dir.x * (1 + rand() * 2) + (rand() - 0.5), rand() * 0.8, dir.z * (1 + rand() * 2) + (rand() - 0.5)), -0.2, 0.7, 0.9); }
-  if (e.dead) { if (e.rag) { ragImpulse(e.rag, at, dir, 7 * force); e.deadT = Math.min(e.deadT, 40); } return; }
-  let dmg = (part === 'head' ? 150 : part === 'leg' ? 26 : 36 + rand() * 6) * mul;
+  else if (!(ammo && ammo.noBlood)) { const hd = part === 'head';
+    bloodSpray(at, dir, hd ? 30 : 16); bloodBurst(at, dir, hd ? 160 : 75, hd ? 6.5 : 5); bloodBurst(at, dir.clone().negate().add(V(0, 0.3, 0)).normalize(), hd ? 25 : 12, 1.6);
+    for (let i = 0; i < (hd ? 10 : 6); i++) puff(at.clone().addScaledVector(dir, 0.1 + rand() * 0.25), C_MIST, 0.12 + rand() * 0.22, 0.45 + rand() * 0.55, V(dir.x * (1.5 + rand() * 3) + (rand() - 0.5) * 0.8, dir.y * 2 + rand() * 0.6, dir.z * (1.5 + rand() * 3) + (rand() - 0.5) * 0.8), -0.15, 0.55, hd ? 1.3 : 0.9);
+    if (!e.dead) addWound(e, at, hd ? 0.11 : 0.085); }
+  if (e.dead) { if (e.rag) { ragImpulse(e.rag, at, dir, 1.4 * Math.min(force, 2.5)); e.deadT = Math.min(e.deadT, 40); } corpseHit(e, part, dir, at, mul, ammo); return; }
+  let dmg = (part === 'head' ? 230 : part === 'leg' ? 36 : 50 + rand() * 8) * mul;
   if (e.T) dmg *= part === 'head' ? (e.T.headMul || 1) : (ammo && ammo.ap ? 1 : (e.T.armor || 1));
   if (e.downImmune > time) dmg *= 0.2;
   if (ammo && ammo.fire && !e.burnT) { e.burnT = 4 + rand() * 2; }
   const hpBefore = e.hp; e.hp -= dmg;
   // a killing burst often drops them wounded first instead of killing outright
-  if (e.hp <= 0 && !e.downed && !(ammo && ammo.oneshot) && part !== 'head' && e.type !== 'heavy' && hpBefore > e.maxHp * 0.15 && rand() < 0.3) { e.hp = e.maxHp * (0.1 + rand() * 0.08); e.downed = true; e.bleedT = 8 + rand() * 8; e.cover = null; e.downImmune = time + 0.9; callout(e, 'wounded'); } e.flinch = 1; e.flinchZ = (rand() - 0.5) * 2; e.state = 'combat'; e.lastSeen.copy(P.pos); e.aware = Math.max(e.aware, 0.5); e.suppress = 1;
+  if (e.hp <= 0 && !e.downed && !(ammo && ammo.oneshot) && part !== 'head' && e.type !== 'heavy' && hpBefore > e.maxHp * 0.15 && rand() < 0.12) { e.hp = e.maxHp * (0.1 + rand() * 0.08); e.downed = true; e.bleedT = 8 + rand() * 8; e.cover = null; e.downImmune = time + 0.9; callout(e, 'wounded'); } e.flinch = 1; e.flinchZ = (rand() - 0.5) * 2; e.state = 'combat'; e.lastSeen.copy(P.pos); e.aware = Math.max(e.aware, 0.5); e.suppress = 1;
   if (!(ammo && ammo.noBlood)) { hmT = 0.14; $('hm').classList.toggle('head', part === 'head'); sndTick(part === 'head'); }
   hitMomentum(e, part, dir, mul, force);
   if (e.hp > 0) {
@@ -4148,17 +4403,18 @@ function hitEnemy(e, part, dist, dir, at, mul = 1, force = 1, ammo = null){
   if (e.hp <= 0) {
     if (e.glint) e.glint.visible = false; calloutNear(e, 'down');
     e.dead = true; lastKill = e; e.deadT = 0; e.flash.visible = false;
-    if (part === 'head') headExplode(e, dir, at, force); else {
+    if (part === 'head' && ammo && ammo.oneshot && !SET.gore) headExplode(e, dir, at, force); else {
       // carry the knock-back into the ragdoll, then throw the body along the shot
       if (e.kb) { if (!e.vel) e.vel = V(); e.vel.x += e.kb.x; e.vel.z += e.kb.z; }
       startRagdoll(e, dir, at, part, false);
       const pw = Math.sqrt(Math.max(mul, 0.1) * Math.max(force, 0.3));
-      ragImpulse(e.rag, at, dir, 3 + 2.6 * Math.min(pw, 6));
-      ragShove(e.rag, dir, clamp(1.6 + 1.3 * pw, 1.6, 10), part);
+      ragImpulse(e.rag, at, dir, 1.2 + 0.8 * Math.min(pw, 4));
+      ragShove(e.rag, dir, clamp(0.35 + 0.4 * pw, 0.3, 2.6), part);
     }
-    for (let k = 0; k < 60; k++) { const a = rand() * TAU, d = 0.3 + rand() * 5; bloodSplat(at.x + Math.cos(a) * d * 0.7 + dir.x * d, at.z + Math.sin(a) * d * 0.7 + dir.z * d, 0.15 + rand() * rand() * 1.1); }
-    bloodBurst(at, dir, 1000, 8); for (let k = 1; k <= 9; k++) setTimeout(() => { if (e.rag) bloodBurst(ragPos(e.rag, k % 2 ? RI.Spine1 : RI.Neck, V()).add(V(0, 0.15, 0)), V(rand() - 0.5, 0.3, rand() - 0.5).normalize(), 170, 4.5 - k * 0.25); }, k * 300);
-    for (let k = 0; k < 40; k++) puff(at, C_HIT, 0.25 + rand() * 0.45, 0.6 + rand() * 0.6, V(dir.x * 2 + (rand() - 0.5) * 3, rand() * 2.5, dir.z * 2 + (rand() - 0.5) * 3), 4, 0.9, 1.6);
+    addWound(e, at, 0.13); bloodSpray(at, dir, 40); bloodBurst(at, dir, 220, 7);
+    if (SET.gore) ultraExplode(e, dir, at);
+    for (let k = 1; k <= 12; k++) setTimeout(() => { if (e.rag) { const wp = ragPos(e.rag, k % 3 ? RI.Spine1 : RI.Neck, V()).add(V(0, 0.12, 0)); bloodBurst(wp, V(rand() - 0.5, 0.55, rand() - 0.5).normalize(), Math.max(6, 46 - k * 3.5), Math.max(0.8, 2.6 - k * 0.15)); } }, k * 420);
+    for (let k = 0; k < 12; k++) puff(at, C_MIST, 0.18 + rand() * 0.3, 0.6 + rand() * 0.6, V(dir.x * 2.5 + (rand() - 0.5) * 1.5, rand() * 1.2, dir.z * 2.5 + (rand() - 0.5) * 1.5), -0.1, 0.6, 1.4);
     // drop the rifle into the world
     e.rifle.updateWorldMatrix(true, false); const wp = V(), wq = new THREE.Quaternion(), ws = V(); e.rifle.matrixWorld.decompose(wp, wq, ws);
     e.g.remove(e.rifle); scene.add(e.rifle); e.rifle.position.copy(wp); e.rifle.quaternion.copy(wq); e.rifle.scale.copy(ws); e.rifleDropped = true; e.rifleRest = false;
@@ -4271,7 +4527,7 @@ function updateEnemy(e, dt){
   if (NET.client && !e.dead) { netPuppet(e, dt); return; }
   if (e.dead) {
     e.deadT += dt;
-    if (e.collapse) headlessStand(e, dt); else if (e.rag) stepRagdoll(e, dt);
+    if (e.collapse) headlessStand(e, dt); else if (e.rag) { deathTwitch(e, dt); stepRagdoll(e, dt); }
     if (e.rifleDropped && !e.rifleRest) {
       e.rVel.y -= 9.8 * dt; e.rifle.position.addScaledVector(e.rVel, dt); e.rifle.rotation.x += e.rSpin.x * dt; e.rifle.rotation.z += e.rSpin.z * dt;
       const gy = heightAt(e.rifle.position.x, e.rifle.position.z);
@@ -4527,6 +4783,27 @@ const GodRayShader = {
       gl_FragColor = vec4(base.rgb + acc * vec3(1.0, 0.86, 0.68) * sunAmt * fall * 0.55, 1.0);
     }`
 };
+const AAShader = {
+  uniforms: { tDiffuse: { value: null }, px: { value: new THREE.Vector2(1/1280, 1/720) }, fxaa: { value: 1 }, sharp: { value: 0.2 } },
+  vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+  fragmentShader: `uniform sampler2D tDiffuse; uniform vec2 px; uniform float fxaa, sharp; varying vec2 vUv;
+  vec3 T(vec2 o){ return texture2D(tDiffuse, vUv + o * px).rgb; }
+  void main(){ vec3 M = T(vec2(0.)), NW = T(vec2(-1.,-1.)), NE = T(vec2(1.,-1.)), SW = T(vec2(-1.,1.)), SE = T(vec2(1.,1.));
+    vec3 L3 = vec3(0.299, 0.587, 0.114); float lM = dot(M, L3), lNW = dot(NW, L3), lNE = dot(NE, L3), lSW = dot(SW, L3), lSE = dot(SE, L3);
+    vec3 c = M;
+    if (fxaa > 0.5) { float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE))), lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+      if (lMax - lMin > max(0.0312, lMax * 0.125)) {
+        vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
+        float red = max((lNW + lNE + lSW + lSE) * 0.03125, 1.0 / 128.0), rcp = 1.0 / (min(abs(dir.x), abs(dir.y)) + red);
+        dir = clamp(dir * rcp, -8.0, 8.0);
+        vec3 A = 0.5 * (T(dir * (1.0/3.0 - 0.5)) + T(dir * (2.0/3.0 - 0.5)));
+        vec3 B = A * 0.5 + 0.25 * (T(dir * -0.5) + T(dir * 0.5));
+        float lB = dot(B, L3); c = (lB < lMin || lB > lMax) ? A : B; } }
+    vec3 N4 = T(vec2(0.,-1.)) + T(vec2(0.,1.)) + T(vec2(-1.,0.)) + T(vec2(1.,0.));
+    vec3 mn = min(min(T(vec2(0.,-1.)), T(vec2(0.,1.))), min(T(vec2(-1.,0.)), T(vec2(1.,0.)))), mx = max(max(T(vec2(0.,-1.)), T(vec2(0.,1.))), max(T(vec2(-1.,0.)), T(vec2(1.,0.))));
+    vec3 sh = c + (4.0 * M - N4) * sharp * 0.25; c = clamp(sh, min(mn, M), max(mx, M));
+    gl_FragColor = vec4(c, 1.0); }`
+};
 const FinalShader = {
   uniforms: { tDiffuse: { value: null }, tDirt: { value: dirtTex }, exposure: { value: 0.9 }, time: { value: 0 }, ads: { value: 0 }, hurt: { value: 0 }, aspect: { value: 1 }, sunUv: { value: new THREE.Vector2() }, glare: { value: 0 }, res: { value: new THREE.Vector2(1, 1) }, dead: { value: 0 } },
   vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
@@ -4580,6 +4857,7 @@ const SanitizeShader = { uniforms: { tDiffuse: { value: null } },
   fragmentShader: 'uniform sampler2D tDiffuse; varying vec2 vUv; void main(){ vec4 c = texture2D(tDiffuse, vUv); if (!(c.r == c.r) || !(c.g == c.g) || !(c.b == c.b) || !(c.a == c.a)) c = vec4(0.0, 0.0, 0.0, 1.0); gl_FragColor = vec4(clamp(c.rgb, 0.0, 60000.0), clamp(c.a, 0.0, 1.0)); }' };
 renderer.domElement.addEventListener('webglcontextlost', ev => { ev.preventDefault(); try { feed('<b>Graphics reset</b> by the browser<span>recovering…</span>'); } catch (e) {} if (typeof setQuality === 'function' && qName !== 'low') { try { localStorage.setItem('whiteout-q2', 'low'); } catch (e) {} } }, false);
 renderer.domElement.addEventListener('webglcontextrestored', () => { try { setQuality('low'); feed('<b>Graphics</b> restored · quality set to low'); } catch (e) {} }, false);
+let aaPass = null;
 function buildComposer(){
   if (composer) { composer.renderTarget1.dispose(); composer.renderTarget2.dispose(); if (bloomPass) bloomPass.dispose && bloomPass.dispose(); }
   const pr = Math.min(Q.pr, window.devicePixelRatio || 1) || 1, w = innerWidth, h = innerHeight;
@@ -4596,6 +4874,7 @@ function buildComposer(){
   bloomPass = new THREE.UnrealBloomPass(new THREE.Vector2(w * Q.bloom, h * Q.bloom), 0.55, 0.65, 2.0);
   finalPass = new THREE.ShaderPass(FinalShader);
   composer.addPass(renderPass); composer.addPass(weaponPass); composer.addPass(raysPass); composer.addPass(new THREE.ShaderPass(SanitizeShader)); composer.addPass(bloomPass); composer.addPass(finalPass);
+  aaPass = new THREE.ShaderPass(AAShader); aaPass.uniforms.px.value.set(1 / (w * pr), 1 / (h * pr)); aaPass.uniforms.fxaa.value = Q.msaa > 0 && isW2 ? 0 : 1; aaPass.uniforms.sharp.value = Q.sharp || 0; composer.addPass(aaPass);
   thermalPass = new THREE.ShaderPass(ThermalShader); thermalPass.enabled = false; composer.addPass(thermalPass); ensureThermalRT();
   raysPass.enabled = Q.rays;
   finalPass.uniforms.res.value.set(w * pr, h * pr); finalPass.uniforms.aspect.value = w / h; raysPass.uniforms.aspect.value = w / h;
@@ -4613,6 +4892,7 @@ function setQuality(name){
 // ================= sun visibility (god rays, lens, weapon light) =================
 const _sp = V(), _cf = V(), _sv = V();
 function updateSun(dt){
+  SUNV.value.copy(SUN_DIR).transformDirection(camera.matrixWorldInverse);
   camera.getWorldDirection(_cf);
   const facing = _cf.dot(SUN_DIR);
   _sp.copy(camera.position).addScaledVector(SUN_DIR, 1000).project(camera);
@@ -5278,7 +5558,7 @@ function duelPeerDied(p, m){
     catch (err) { glitch('corpse', err); removeEnemyNow(c); }
     finally { NET.on = no; NET.curKiller = nk; }
     if (e) { e.g.visible = false; e.pos.y = -500; e.g.position.copy(e.pos); }
-    trimCorpses(4);
+    trimCorpses(40);
   }
   feed(byMe ? '<b>You</b> killed <b>' + dEsc(p.name) + '</b><span>' + DUEL.kills + ' kills</span>'
     : killer ? '<b>' + dEsc(killer.name) + '</b> killed <b>' + dEsc(p.name) + '</b>' : '<b>' + dEsc(p.name) + '</b> died');
@@ -5341,7 +5621,7 @@ function duelTick(dt){
   if (state === 'dead') duelRespawn();
   if (state === 'dying') { DUEL.dyT = (DUEL.dyT || 0) + dt; if (DUEL.dyT > 4) { DUEL.dyT = 0; duelRespawn(); } } else DUEL.dyT = 0;
   if (state === 'playing' && $('kcBars').classList.contains('on')) { $('kcBars').classList.remove('on'); $('hud').style.visibility = ''; }
-  DUEL.hkT = (DUEL.hkT || 0) - dt; if (DUEL.hkT <= 0) { DUEL.hkT = 1; sanitizeWorld(); trimCorpses(6); }
+  DUEL.hkT = (DUEL.hkT || 0) - dt; if (DUEL.hkT <= 0) { DUEL.hkT = 1; sanitizeWorld(); trimCorpses(40); }
   if (DUEL.mic && !DUEL.lMeter) DUEL.lMeter = voiceMeter(DUEL.mic);
   let changed = false, madeOne = false;
   const selfMode = !DUEL.mic || DUEL.muted ? 'muted' : voiceTalking(DUEL.lMeter, dt) ? 'talk' : 'none';
@@ -5408,7 +5688,7 @@ if (new URLSearchParams(location.search).get('duel')) setTimeout(() => { if (sta
   const css = document.createElement('style');
   css.textContent = '.sets{display:grid;grid-template-columns:auto 1fr auto;gap:14px 16px;align-items:center;max-width:520px}.sets label{font:500 11px/1 var(--f-mono);letter-spacing:.12em;text-transform:uppercase;color:var(--frost)}.sets output{font:600 15px/1 var(--f-mono);color:var(--ice);min-width:48px;text-align:right}.sets input[type=range]{width:100%;accent-color:var(--blaze)}.sets input[type=checkbox]{accent-color:var(--blaze);width:18px;height:18px;justify-self:start}';
   document.head.appendChild(css);
-  const rows = [['sens', 'Mouse sensitivity', 0.2, 3, 0.05, v => v.toFixed(2) + '×'], ['fov', 'Field of view', 60, 100, 1, v => Math.round(v) + '°'], ['inv', 'Invert mouse Y'],
+  const rows = [['sens', 'Mouse sensitivity', 0.2, 3, 0.05, v => v.toFixed(2) + '×'], ['fov', 'Field of view', 60, 100, 1, v => Math.round(v) + '°'], ['inv', 'Invert mouse Y'], ['gore', 'Ultragore · bodies explode'],
     ['master', 'Master volume', 0, 1.5, 0.05, v => Math.round(v * 100) + '%'], ['wind', 'Wind / white noise', 0, 1.5, 0.05, v => Math.round(v * 100) + '%'], ['voice', 'Voice chat volume', 0, 1, 0.05, v => Math.round(v * 100) + '%']];
   const pnl = document.createElement('div'); pnl.className = 'panel'; pnl.id = 'pSet'; pnl.hidden = true;
   pnl.innerHTML = '<p class="eyebrow"><b>Settings</b> · saved on this device</p><h2>Settings</h2><div class="sets">' + rows.map(r => r.length === 2 ? '<label for="set_' + r[0] + '">' + r[1] + '</label><input type="checkbox" id="set_' + r[0] + '"><span></span>'
@@ -5426,7 +5706,7 @@ if (new URLSearchParams(location.search).get('duel')) setTimeout(() => { if (sta
     const t = ev.target; if (!t) return;
     if (t.classList && t.classList.contains('setOpen')) { from = t.dataset.setFrom; sync(); showPanel('pSet'); }
     else if (t.id === 'setBack') showPanel(from);
-    else if (t.id === 'setReset') { Object.assign(SET, { sens: 1, fov: 72, inv: false, master: 1, wind: 1, voice: 1 }); save(); sync(); apply(); }
+    else if (t.id === 'setReset') { Object.assign(SET, { sens: 1, fov: 72, inv: false, master: 1, wind: 1, voice: 1, gore: false }); save(); sync(); apply(); }
   }, true);
 }
 // ================= controller support (PlayStation / Xbox pads via the Gamepad API) =================
