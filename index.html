@@ -2172,7 +2172,7 @@ function startRagdoll(e, dir, hitPoint, part, headshot){
     R.Q0.push(e.bones[bone].getWorldQuaternion(new THREE.Quaternion()));
   }
   // initial velocity: the body's own motion plus the bullet
-  const vel = e.vel ? e.vel.clone() : V(), dt = 1 / 60;
+  const vel = e.vel ? e.vel.clone() : V(), dt = 1 / 60; vel.y = 0; vel.multiplyScalar(0.5); if (vel.length() > 1.2) vel.setLength(1.2);
   for (let i = 0; i < n; i++) { R.q[i * 3] = R.p[i * 3] - vel.x * dt; R.q[i * 3 + 1] = R.p[i * 3 + 1] - vel.y * dt; R.q[i * 3 + 2] = R.p[i * 3 + 2] - vel.z * dt; }
   ragImpulse(R, hitPoint, dir, headshot ? 1.8 : 1.1);
   if (part === 'leg') { for (const k of ['LeftLeg', 'RightLeg']) { const i = RI[k]; R.q[i * 3] -= dir.x * 1.2 * dt; R.q[i * 3 + 2] -= dir.z * 1.2 * dt; } R.support = 0.4; }
@@ -2227,13 +2227,14 @@ function stepRagdoll(e, dt){
   R.t += dt; R.support = Math.max(0, R.support - dt * 2.6);
   const n = RAG.length, sub = 2, h = Math.min(dt, 1 / 30) / sub, g = 9.8 * h * h;
   const hx0 = R.p[RI.Hips * 3], hz0 = R.p[RI.Hips * 3 + 2], gX = (heightAt(hx0 + 0.6, hz0) - heightAt(hx0 - 0.6, hz0)) / 1.2, gZ = (heightAt(hx0, hz0 + 0.6) - heightAt(hx0, hz0 - 0.6)) / 1.2, sl = Math.hypot(gX, gZ);
-  const aS = R.ground && sl > 1e-4 ? Math.max(0, 9.8 * (sl - 0.12) / Math.sqrt(1 + sl * sl)) : 0, sX = aS > 0 ? -gX / sl * aS * h * h : 0, sZ = aS > 0 ? -gZ / sl * aS * h * h : 0;
+  const aS = R.ground && sl > 1e-4 ? Math.max(0, 9.8 * (sl - 0.42) * 0.6 / Math.sqrt(1 + sl * sl)) : 0, sX = aS > 0 ? -gX / sl * aS * h * h : 0, sZ = aS > 0 ? -gZ / sl * aS * h * h : 0;
   R.slide = aS > 0.05; R.ground = false;
   let moved = 0;
   for (let s = 0; s < sub; s++) {
     for (let i = 0; i < n; i++) {
       const k = i * 3, x = R.p[k], y = R.p[k + 1], z = R.p[k + 2];
       let vx = (x - R.q[k]) * 0.982, vy = (y - R.q[k + 1]) * 0.982, vz = (z - R.q[k + 2]) * 0.982;
+      { const cap = (R.vmax || 3) * h, hv = Math.hypot(vx, vz); if (hv > cap) { vx *= cap / hv; vz *= cap / hv; } if (vy > 1.5 * h) vy = 1.5 * h; }
       R.q[k] = x; R.q[k + 1] = y; R.q[k + 2] = z;
       // muscle tone fading out: the legs carry some weight for a moment, so bodies crumple instead of toppling stiffly
       const sup = (i === RI.Hips || i === RI.Spine1) ? R.support * 0.85 : 0;
@@ -2763,10 +2764,10 @@ function enemyNade(e, dist, dt){
 
 // ================= enemy types =================
 const TYPES = {
-  rifle: { hp: 100, spd: 1, pref: [7, 12], acc: 1, dmg: 1, burst: [3, 6], cd: [0.8, 0.9], tint: 0xffffff },
+  rifle: { hp: 100, spd: 1, pref: [28, 24], acc: 1, dmg: 1, burst: [3, 6], cd: [0.8, 0.9], tint: 0xffffff },
   rusher: { hp: 80, spd: 1.6, pref: [2, 3], acc: 0.8, dmg: 0.85, burst: [5, 9], cd: [0.45, 0.5], tint: 0xf2d8c4 },
   sniper: { hp: 75, spd: 0.85, pref: [80, 30], acc: 1, dmg: 3.6, burst: [1, 1], cd: [2.8, 1.6], tint: 0xa7b0b8 },
-  heavy: { hp: 220, spd: 0.68, pref: [12, 8], acc: 0.9, dmg: 1.15, burst: [9, 15], cd: [1.0, 1.0], tint: 0x5d636b, scale: 1.13, armor: 0.65, headMul: 1 }
+  heavy: { hp: 220, spd: 0.68, pref: [20, 14], acc: 0.9, dmg: 1.15, burst: [9, 15], cd: [1.0, 1.0], tint: 0x5d636b, scale: 1.13, armor: 0.65, headMul: 1 }
 };
 const typeMats = {};
 let forceType = null;
@@ -3075,7 +3076,7 @@ function smPose(dt){
 }
 function smNear(){ return !SM.on && SM.g.visible && SM.pos.distanceTo(P.pos) < 3.2; }
 function smToggle(){
-  if (state !== 'playing') return;
+  if (state !== 'playing' || NET.on || DUEL.on) return;
   if (SM.on) {
     SM.on = false; const rx = Math.cos(SM.yaw), rz = -Math.sin(SM.yaw), fx = -Math.sin(SM.yaw), fz = -Math.cos(SM.yaw);
     if (SM.air) {
@@ -3859,7 +3860,7 @@ function renderHeat(){
   }
 }
 function cycleThermal(){
-  if (state !== 'playing') return;
+  if (state !== 'playing' || NET.on || DUEL.on) return;
   TH.mode = (TH.mode + 1) % 3; TH.flash = 1;
   if (AC) { const t = AC.currentTime; sndClick(t, 1800, 0.25); if (TH.mode) tone(t + 0.02, 2400, 5200, 0.05, 0.35, 0, 'sine'); }
   const lab = $('thLabel'); if (lab) { lab.textContent = TH.mode === 1 ? 'Thermal · white hot · N to change' : TH.mode === 2 ? 'Thermal · iron bow · N to turn off' : ''; lab.hidden = !TH.mode; }
@@ -4133,7 +4134,7 @@ function lensBlood(k){
   clearTimeout(ugLensT); ugLensT = setTimeout(() => { ugLens.style.transition = 'opacity 3.2s ease-in'; ugLens.style.opacity = '0'; }, 700 + k * 900);
 }
 
-function headExplode(e, dir, at, force){
+function headExplode(e, dir, at, force, long){
   const hp = e.bones.Head.getWorldPosition(V()).add(V(0, 0.08, 0));
   e.bones.Head.scale.setScalar(0.001); e.headless = true;
   const d = V(dir.x, 0.5, dir.z).normalize();
@@ -4142,19 +4143,70 @@ function headExplode(e, dir, at, force){
   for (let i = 0; i < 12; i++) puff(hp.clone(), C_MIST, 0.35 + rand() * 0.55, 0.7 + rand() * 0.7, V(dir.x * (1 + rand() * 3.5) + (rand() - 0.5) * 2.5, rand() * 2.5 - 0.3, dir.z * (1 + rand() * 3.5) + (rand() - 0.5) * 2.5), -0.4, 0.8, 1.5);
   for (let i = 0; i < 28; i++) spawnGib(hp, dir, i);
   if (AC) { const dd = hp.distanceTo(P.pos), g = clamp(1 - dd / 90, 0.08, 1); noiseHit(AC.currentTime, { f: 380, type: 'lowpass', gain: 0.9 * g, dur: 0.22 }); noiseHit(AC.currentTime + 0.01, { f: 1600, type: 'bandpass', q: 0.8, gain: 0.45 * g, dur: 0.16 }); }
-  e.collapse = { t: 0.34, dir: dir.clone(), at: at.clone(), force };
+  if (long) { bloodBurst(hp, d, 700, 9); for (let i = 0; i < 30; i++) spawnGib(hp, dir, 7 + ((rand() * 30) | 0), 0.9 + rand() * 0.5); }
+  const T = long ? 1.0 + rand() * 0.35 : 0.34;
+  e.collapse = { t: T, T, dir: dir.clone(), at: at.clone(), force, long, sway: (rand() - 0.5) * 0.03 };
 }
+// ================= deaths: knees go, then they topple the way the shot pushed them =================
+// modes: 'drop' (headshot: everything switches off at once), 'push' (big hit or shot from behind: falls along the bullet),
+// 'slump' (most body shots: buckles to the knees, sways, then face-plants or tips sideways)
+function beginDeath(e, part, dir, at, pw, big){
+  // straight into the ragdoll: shoulders and head are driven back along the shot while the feet stay planted,
+  // so the body tips over backwards like it's been hit, instead of just dropping
+  const h = Math.hypot(dir.x, dir.z) || 1, u = V(dir.x / h, 0, dir.z / h);
+  startRagdoll(e, u, at, part, part === 'head');
+  const R = e.rag; R.vmax = big ? 4.0 : 3.2;
+  const k = clamp(0.9 + 0.25 * pw, 1.1, big ? 2.3 : 1.7);
+  if (part === 'head') { R.support = 0.15; for (const [n, s] of [[RI.Head, 2.4], [RI.Neck, 1.6], [RI.Spine1, 0.9]]) ragImpulse(R, ragPos(R, n, V()), u, s * k); return; }
+  R.support = 0.3;
+  for (const [n, s] of [[RI.Head, 2.6], [RI.Neck, 2.5], [RI.Spine1, 2.0], [RI.Hips, 0.9]]) ragImpulse(R, ragPos(R, n, V()), u, s * k);
+  ragShove(R, u, (big ? 1.1 : 0.6) * k, part);
+}
+function dyingAnim(e, dt){
+  const d = e.dying; d.t += dt;
+  const k = smooth(0, d.kneel, d.t), late = smooth(d.kneel, d.dur, d.t);
+  e.mixer.update(dt * 0.6);
+  // knees give a little, the torso is snapped back along the shot (or forward if hit from behind), head whips
+  crouchPose(e, 0.4 * k);
+  const L = d.lean, b = k * 0.6 + late * 0.4;
+  addLocalRot(e.bones.Spine, XAX, -0.35 * L * b); addLocalRot(e.bones.Spine1, XAX, -0.35 * L * b); addLocalRot(e.bones.Spine2, XAX, -0.25 * L * b);
+  addLocalRot(e.bones.Spine1, ZAX, -d.side * 0.35 * b);
+  addLocalRot(e.bones.Head, XAX, -0.5 * L * b);
+  // arms fly loose
+  for (const s of ['Left', 'Right']) { addLocalRot(e.bones[s + 'Arm'], XAX, 0.4 * k); addLocalRot(e.bones[s + 'ForeArm'], XAX, -0.3 * k); }
+  e.g.updateMatrixWorld(true);
+  if (d.t >= d.dur) finishDeath(e);
+}
+function finishDeath(e){
+  const d = e.dying; if (!d) return; e.dying = null;
+  if (e.vel) e.vel.set(0, 0, 0);
+  e.g.updateMatrixWorld(true);
+  const chest = e.bones.Spine2.getWorldPosition(V());
+  startRagdoll(e, d.fall, chest, 'body', false);
+  const R = e.rag; R.support = 0.1;
+  // carried over backwards along the shot: upper body pushed hardest, feet stay planted, no lift
+  const k = clamp(0.8 + 0.25 * (d.pw || 1), 0.9, 1.6);
+  for (const [n, s] of [[RI.Head, 2.6], [RI.Neck, 2.4], [RI.Spine1, 1.8], [RI.Hips, 0.8]]) ragImpulse(R, ragPos(R, n, V()), d.fall, s * k);
+  ragShove(R, d.fall, 0.55 * k, d.part);
+}
+
 function headlessStand(e, dt){
   const c = e.collapse; c.t -= dt;
   // the neck keeps pumping while the body is still upright
   e.bones.Neck.getWorldPosition(_gN); _gN.y += 0.05;
   bloodBurst(_gN, V((rand() - 0.5) * 0.5, 1, (rand() - 0.5) * 0.5).normalize(), 26, 4.4);
-  // knees start to go
-  e.g.position.y -= dt * 0.35; e.g.rotation.x += (rand() - 0.5) * 0.004;
+  // stands there a moment, swaying, then the knees start to go
+  const late = c.long ? c.t < 0.3 : true;
+  if (late) e.g.position.y -= dt * 0.35;
+  e.g.rotation.x += (rand() - 0.5) * 0.004; if (c.long) e.g.rotation.z += c.sway * dt * 2;
   if (c.t <= 0) {
     e.collapse = null;
     startRagdoll(e, c.dir, c.at, 'body', true);
-    if (e.rag && c.force > 1) ragImpulse(e.rag, c.at, c.dir, 0.8 * (c.force - 1));
+    if (c.long && e.rag) {
+      // topples the way the impact pushed: shoulders lead, feet stay put
+      const h = Math.hypot(c.dir.x, c.dir.z) || 1, u = V(c.dir.x / h, 0, c.dir.z / h), R = e.rag; R.vmax = 2.8; R.support = 0.2;
+      for (const [n, s] of [[RI.Neck, 2.2], [RI.Spine1, 1.6], [RI.Hips, 0.5]]) ragImpulse(R, ragPos(R, n, V()), u, s * clamp(0.8 + 0.2 * c.force, 1, 1.8));
+    } else if (e.rag && c.force > 1) ragImpulse(e.rag, c.at, c.dir, 0.8 * (c.force - 1));
   }
 }
 function updateGibs(dt){
@@ -4491,21 +4543,29 @@ function resetGame(){
 function spawnEnemy(){
   let x = 0, z = 0;
   for (let tries = 0; tries < 60; tries++) {
-    const a = rand() * TAU, d = 75 + rand() * 50;
+    const a = rand() * TAU, d = (tries < 40 ? 105 : 80) + rand() * 50;
     x = P.pos.x + Math.sin(a) * d; z = P.pos.z + Math.cos(a) * d;
-    if (Math.hypot(x, z) < BOUND - 6 && !trees.some(t => (t.x - x) ** 2 + (t.z - z) ** 2 < 4)) break;
+    if (Math.hypot(x, z) < BOUND - 6 && !trees.some(t => (t.x - x) ** 2 + (t.z - z) ** 2 < 4) && (tries > 30 || trees.some(t => (t.x - x) ** 2 + (t.z - z) ** 2 < 64))) break;
     if (tries === 59) { const b = rand() * TAU; x = Math.sin(b) * (BOUND - 10); z = Math.cos(b) * (BOUND - 10); }
   }
   const s = buildSoldier();
   const e = Object.assign(s, { pos: V(x, 0, z), yaw: rand() * TAU, hp: 100, state: 'patrol', target: V(), lastSeen: V(), aware: 0, see: false, losT: rand() * 0.3, lostT: 0, fireT: 1 + rand(), burst: 0, strafe: 0, strafeT: 0, crouch: false, crouchAmt: 0, prefDist: 7 + rand() * 12, stepAcc: 0, stepSide: 1, snap: null, flinch: 0, flinchZ: 0, flashT: 0, dead: false, deadT: 0, patrolT: 0, fallDir: 1, aimAmt: 0, aimPitch: 0, cover: null, coverT: 0, peek: false, peekT: 0, suppress: 0, breathT: rand() * 3, stepPh: 0, rifleDropped: false, rVel: V(), rSpin: V(), fallAng: 0, fallVel: 0, coverSearchT: 0 });
   collide(e.pos, 0.4, true); e.pos.y = heightAt(e.pos.x, e.pos.z);
   applyType(e);
+  e.post = e.pos.clone(); e.spawnT = time; e.role = e.type === 'rusher' ? 'advance' : e.type === 'sniper' ? 'hold' : rand() < 0.55 ? 'hold' : 'advance';
   newPatrol(e);
   for (const m of e.parts) { m.userData.enemy = e; enemyParts.push(m); }
   scene.add(e.g); enemies.push(e); e.netId = NET.nextId++; return e;
 }
 function newPatrol(e){
   let tx = P.pos.x + (rand() - 0.5) * 14, tz = P.pos.z + (rand() - 0.5) * 14;
+  if (e.post) {
+    // sentries stay near their post; after a while with no contact they start moving in too
+    if (e.role === 'hold' && time - e.spawnT > 80 + (e.netId % 7) * 6) e.role = 'advance';
+    if (e.role === 'hold') { tx = e.post.x + (rand() - 0.5) * 10; tz = e.post.z + (rand() - 0.5) * 10; }
+    else { const ax = e.pos.x - P.pos.x, az = e.pos.z - P.pos.z, ad = Math.hypot(ax, az) || 1, r = Math.max(e.type === 'rusher' ? 8 : 48, ad - 22), j = (rand() - 0.5) * 0.5;
+      const a = Math.atan2(ax, az) + j; tx = P.pos.x + Math.sin(a) * r; tz = P.pos.z + Math.cos(a) * r; }
+  }
   if (e.type === 'sniper') { const a = Math.atan2(e.pos.x - P.pos.x, e.pos.z - P.pos.z) + (rand() - 0.5) * 0.6; tx = P.pos.x + Math.sin(a) * 90; tz = P.pos.z + Math.cos(a) * 90; }
   e.target.set(tx, 0, tz); const d = Math.hypot(tx, tz); if (d > BOUND - 5) e.target.multiplyScalar((BOUND - 5) / d);
   e.patrolT = 0;
@@ -4630,7 +4690,7 @@ function hitEnemy(e, part, dist, dir, at, mul = 1, force = 1, ammo = null){
     bloodSpray(at, dir, hd ? 30 : 16); bloodBurst(at, dir, hd ? 160 : 75, hd ? 6.5 : 5); bloodBurst(at, dir.clone().negate().add(V(0, 0.3, 0)).normalize(), hd ? 25 : 12, 1.6);
     for (let i = 0; i < (hd ? 10 : 6); i++) puff(at.clone().addScaledVector(dir, 0.1 + rand() * 0.25), C_MIST, 0.12 + rand() * 0.22, 0.45 + rand() * 0.55, V(dir.x * (1.5 + rand() * 3) + (rand() - 0.5) * 0.8, dir.y * 2 + rand() * 0.6, dir.z * (1.5 + rand() * 3) + (rand() - 0.5) * 0.8), -0.15, 0.55, hd ? 1.3 : 0.9);
     if (!e.dead) addWound(e, at, hd ? 0.11 : 0.085); }
-  if (e.dead) { if (e.rag) { ragImpulse(e.rag, at, dir, 1.4 * Math.min(force, 2.5)); e.deadT = Math.min(e.deadT, 40); } corpseHit(e, part, dir, at, mul, ammo); return; }
+  if (e.dead) { finishDeath(e); if (e.collapse && e.collapse.long) e.collapse.t = Math.min(e.collapse.t, 0.02); if (e.rag) { ragImpulse(e.rag, at, V(dir.x, dir.y * 0.3, dir.z), 0.75 * Math.min(force, 2)); e.deadT = Math.min(e.deadT, 40); } corpseHit(e, part, dir, at, mul, ammo); return; }
   let dmg = (part === 'head' ? 230 : part === 'leg' ? 36 : 50 + rand() * 8) * mul;
   if (e.T) dmg *= part === 'head' ? (e.T.headMul || 1) : (ammo && ammo.ap ? 1 : (e.T.armor || 1));
   if (e.downImmune > time) dmg *= 0.2;
@@ -4650,18 +4710,14 @@ function hitEnemy(e, part, dist, dir, at, mul = 1, force = 1, ammo = null){
   if (e.hp <= 0) {
     if (e.glint) e.glint.visible = false; calloutNear(e, 'down');
     e.dead = true; lastKill = e; e.deadT = 0; e.flash.visible = false;
-    if (part === 'head' && ammo && ammo.oneshot && !SET.gore) headExplode(e, dir, at, force); else {
-      // carry the knock-back into the ragdoll, then throw the body along the shot
-      if (e.kb) { if (!e.vel) e.vel = V(); e.vel.x += e.kb.x; e.vel.z += e.kb.z; }
-      startRagdoll(e, dir, at, part, false);
+    if (part === 'head' && (SET.gore || (ammo && ammo.oneshot))) headExplode(e, dir, at, force, SET.gore); else {
+      e.kb = null;
       const pw = Math.sqrt(Math.max(mul, 0.1) * Math.max(force, 0.3));
-      ragImpulse(e.rag, at, dir, 1.2 + 0.8 * Math.min(pw, 4));
-      ragShove(e.rag, dir, clamp(0.35 + 0.4 * pw, 0.3, 2.6), part);
+      beginDeath(e, part, dir, at, pw, (WPN.id === 'shotgun' && dist < 14) || WPN.id === 'trooper' || WPN.id === 'awp' || force > 4);
     }
     addWound(e, at, 0.13); bloodSpray(at, dir, 40); bloodBurst(at, dir, 220, 7);
-    if (WPN.id === 'shotgun' && dist < 14 && e.rag) ragShove(e.rag, dir, 4.2 * (1 - dist / 14), part);
-    if (WPN.id === 'shotgun' && dist < 9 && !SET.gore && !NET.client) { const r = part === 'head' ? 'Head' : part === 'leg' ? (rand() < 0.5 ? 'LeftLeg' : 'RightLeg') : ['LeftForeArm', 'RightForeArm', 'LeftArm', 'RightArm'][(rand() * 4) | 0]; if (part === 'head' || rand() < 0.55) setTimeout(() => { if (e.g.parent) sever(e, r, dir); }, 0); }
-    if (SET.gore) ultraExplode(e, dir, at);
+    if (WPN.id === 'shotgun' && dist < 9 && !SET.gore && !NET.client) { finishDeath(e); const r = part === 'head' ? 'Head' : part === 'leg' ? (rand() < 0.5 ? 'LeftLeg' : 'RightLeg') : ['LeftForeArm', 'RightForeArm', 'LeftArm', 'RightArm'][(rand() * 4) | 0]; if (part === 'head' || rand() < 0.55) setTimeout(() => { if (e.g.parent) sever(e, r, dir); }, 0); }
+    if (SET.gore && part !== 'head') { finishDeath(e); ultraExplode(e, dir, at); }
     for (let k = 1; k <= 12; k++) setTimeout(() => { if (e.rag) { const wp = ragPos(e.rag, k % 3 ? RI.Spine1 : RI.Neck, V()).add(V(0, 0.12, 0)); bloodBurst(wp, V(rand() - 0.5, 0.55, rand() - 0.5).normalize(), Math.max(6, 46 - k * 3.5), Math.max(0.8, 2.6 - k * 0.15)); } }, k * 420);
     for (let k = 0; k < 12; k++) puff(at, C_MIST, 0.18 + rand() * 0.3, 0.6 + rand() * 0.6, V(dir.x * 2.5 + (rand() - 0.5) * 1.5, rand() * 1.2, dir.z * 2.5 + (rand() - 0.5) * 1.5), -0.1, 0.6, 1.4);
     // drop the rifle into the world
@@ -4780,7 +4836,7 @@ function updateEnemy(e, dt){
   if (NET.client && !e.dead) { netPuppet(e, dt); return; }
   if (e.dead) {
     e.deadT += dt;
-    if (e.collapse) headlessStand(e, dt); else if (e.rag) { deathTwitch(e, dt); stepRagdoll(e, dt); }
+    if (e.dying) dyingAnim(e, dt); else if (e.collapse) headlessStand(e, dt); else if (e.rag) { deathTwitch(e, dt); stepRagdoll(e, dt); }
     if (e.rifleDropped && !e.rifleRest) {
       e.rVel.y -= 9.8 * dt; e.rifle.position.addScaledVector(e.rVel, dt); e.rifle.rotation.x += e.rSpin.x * dt; e.rifle.rotation.z += e.rSpin.z * dt;
       const gy = heightAt(e.rifle.position.x, e.rifle.position.z);
@@ -4813,12 +4869,15 @@ function updateEnemy(e, dt){
   let mx = 0, mz = 0, speed = 0, fx = 0, fz = 0, wantAim = 0;
   if (e.state === 'patrol') {
     const tx = e.target.x - e.pos.x, tz = e.target.z - e.pos.z, td = Math.hypot(tx, tz);
-    e.patrolT += dt; if (td < 2.5 || e.patrolT > 5) newPatrol(e);
-    if (td > 0.01) { mx = tx / td; mz = tz / td; } speed = 1.45; fx = mx; fz = mz; e.crouch = false; e.cover = null;
+    const hold = e.role === 'hold';
+    e.patrolT += dt; if ((td < 2.5 && e.patrolT > (hold ? 9 : 2.5)) || e.patrolT > (hold ? 22 : 12)) newPatrol(e);
+    if (td > 2.5) { mx = tx / td; mz = tz / td; speed = hold ? 1.2 : 1.45; fx = mx; fz = mz; e.crouch = false; }
+    else { speed = 0; fx = dx / dist; fz = dz / dist; e.crouch = hold; }
+    e.cover = null;
   } else {
     fx = dx / dist; fz = dz / dist;
     e.coverSearchT -= dt;
-    if (!e.cover && e.coverSearchT <= 0 && e.type !== 'rusher' && !e.downed) { e.cover = findCover(e); e.coverSearchT = 3 + rand() * 2; e.coverT = 3 + rand() * 4; }
+    if (!e.cover && e.coverSearchT <= 0 && e.type !== 'rusher' && !e.downed) { e.cover = findCover(e); e.coverSearchT = 3 + rand() * 2; e.coverT = 6 + rand() * 7; }
     aiTactics(e, dist, dt);
     if (e.flank && !e.cover) {
       // flankers swing wide around the player instead of walking straight at them
@@ -4837,7 +4896,7 @@ function updateEnemy(e, dt){
         e.crouch = e.cover.kind !== 'tree' ? !e.peek : false;
         if (e.cover.kind === 'tree' && !e.peek) { mx = -fz * 0.6; mz = fx * 0.6; speed = 0.4; }
       }
-      if (e.coverT <= 0 || Math.hypot(e.cover.x - P.pos.x, e.cover.z - P.pos.z) < 10) { e.cover = null; e.coverSearchT = 0.5; if (e.type !== 'sniper') e.prefDist = Math.max(14, e.prefDist - 6); }
+      if (e.coverT <= 0 || Math.hypot(e.cover.x - P.pos.x, e.cover.z - P.pos.z) < 10) { e.cover = null; e.coverSearchT = 0.5; if (e.type !== 'sniper' && e.type !== 'rusher') e.prefDist = Math.max(24, e.prefDist - 2); }
     } else if (e.see) {
       const f = dist > e.prefDist + 8 ? 1 : dist < e.prefDist - 10 ? -0.8 : 0;
       e.strafeT -= dt;
@@ -5225,7 +5284,8 @@ addEventListener('keydown', e => {
 });
 addEventListener('keyup', e => { keys[e.code] = false; });
 addEventListener('blur', () => { for (const k in keys) keys[k] = false; mouseL = mouseR = false; });
-canvas.addEventListener('mousedown', e => { if (state !== 'playing') return; if (e.button === 0) { mouseL = true; semiQ = true; } if (e.button === 2) mouseR = true; });
+canvas.addEventListener('mousedown', e => { if (state !== 'playing') return;
+  if (!locked && !dragLook && canvas.requestPointerLock) { pendingStart = false; try { const r = canvas.requestPointerLock(); if (r && r.catch) r.catch(() => {}); } catch (err) {} return; } if (e.button === 0) { mouseL = true; semiQ = true; } if (e.button === 2) mouseR = true; });
 addEventListener('mouseup', e => { if (e.button === 0) mouseL = false; if (e.button === 2) mouseR = false; });
 addEventListener('contextmenu', e => e.preventDefault());
 addEventListener('mousemove', e => {
@@ -5272,8 +5332,12 @@ let hurtSmooth = 0;
 const _sunSnap = V(), _lr = V(), _lu = V();
 _lr.crossVectors(YAX, SUN_DIR).normalize(); _lu.crossVectors(SUN_DIR, _lr).normalize();
 const AQ = { t: 0, n: 0, drops: 0 };
+let unlockedSince = 0;
 function loop(fixedDt){
   if (!window.__WO_MANUAL) requestAnimationFrame(loop);
+  if ((NET.on || DUEL.on) && SM.g) { if (SM.on) SM.on = false; if (SM.g.visible) { SM.g.visible = false; SM.pos.set(0, -500, 0); } if (TH.mode) { TH.mode = 0; const lab = $('thLabel'); if (lab) lab.hidden = true; } }
+  // lost the mouse while playing (killcam, alt-tab, browser quirk): pause so Resume grabs it again
+  if (state === 'playing' && !locked && !dragLook && !window.__WO_MANUAL) { const n = performance.now(); if (!unlockedSince) unlockedSince = n; else if (n - unlockedSince > 350) { unlockedSince = 0; pause(); } } else unlockedSince = 0;
   const rdt = typeof fixedDt === 'number' && window.__WO_MANUAL ? fixedDt : Math.min(clock.getDelta(), 0.05), dt = state === 'killcam' ? rdt * 0.2 : rdt; time += dt; shaderTime.value = time; skyUniforms.time.value = time;
   if (state === 'playing' && !window.__WO_MANUAL) {
     AQ.t += rdt; AQ.n++;
@@ -5865,7 +5929,7 @@ function duelParkSled(){
   SM.on = false; SM.speed = 0; SM.vy = 0; SM.air = false; SM.yaw = P.yaw;
   const rx = Math.cos(P.yaw), rz = -Math.sin(P.yaw);
   SM.pos.set(P.pos.x + rx * 4, 0, P.pos.z + rz * 4); collide(SM.pos, 1.1, false, HALF - 30); SM.pos.y = heightAt(SM.pos.x, SM.pos.z); SM.prevG = SM.pos.y;
-  SM.g.visible = true; smPose(1);
+  SM.g.visible = false; SM.pos.set(0, -500, 0);
 }
 function duelPlace(){
   const sp = duelSpawnPoint(); P.pos.set(sp.x, 0, sp.z); collide(P.pos, 0.4); P.pos.y = heightAt(P.pos.x, P.pos.z); P.vel.set(0, 0, 0); P.yaw = sp.yaw; P.pitch = 0;
