@@ -119,10 +119,50 @@ h2{margin:0;font:800 clamp(52px,9vw,92px)/.9 var(--f-display);text-transform:upp
 #loading{position:fixed;inset:0;z-index:50;display:flex;flex-direction:column;gap:22px;align-items:center;justify-content:center;background:var(--night);font:500 12px/1 var(--f-mono);letter-spacing:.16em;text-transform:uppercase;color:var(--frost);transition:opacity .5s}#loading::before{content:'';width:34px;height:34px;border-radius:50%;border:2px solid rgba(183,196,208,.2);border-top-color:var(--blaze);animation:ldSpin .8s linear infinite;will-change:transform}#loading.out{opacity:0;pointer-events:none}@keyframes ldSpin{to{transform:rotate(360deg)}}
 @media (max-width:640px){.env{display:none}.stats{grid-template-columns:repeat(2,auto)}#mag{font-size:48px}.bl{min-width:160px}}
 @media (prefers-reduced-motion:reduce){#banner,#feed div{transition:none}}
+
+/* ---- touch controls ---- */
+#touchUI{position:fixed;inset:0;z-index:5;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;display:none}
+body.touch.playing #touchUI{display:block}
+#touchUI .tb{position:absolute;border-radius:50%;display:grid;place-items:center;background:rgba(12,16,22,.34);box-shadow:inset 0 0 0 1.5px rgba(238,243,247,.42);color:rgba(255,255,255,.92);font:700 10px/1 var(--f-mono);letter-spacing:.08em;text-transform:uppercase;text-align:center;touch-action:none}
+#touchUI .tb.dn{background:rgba(238,243,247,.3)}#touchUI .tb.on{background:rgba(255,200,90,.38);box-shadow:inset 0 0 0 1.5px rgba(255,214,130,.9)}
+#touchUI .tb.fire{background:rgba(196,52,36,.4);box-shadow:inset 0 0 0 2px rgba(255,150,130,.65);font-size:12px}#touchUI .tb.fire.dn{background:rgba(230,70,50,.62)}
+#touchUI .sm{position:absolute;border-radius:6px;display:grid;place-items:center;width:52px;height:30px;background:rgba(12,16,22,.4);box-shadow:inset 0 0 0 1px rgba(238,243,247,.35);color:#fff;font:700 9px/1 var(--f-mono);letter-spacing:.08em;text-transform:uppercase}
+#touchUI .sm.dn{background:rgba(238,243,247,.3)}
+#tStick{position:absolute;width:124px;height:124px;margin:-62px 0 0 -62px;border-radius:50%;box-shadow:inset 0 0 0 1.5px rgba(238,243,247,.4);background:rgba(12,16,22,.18);display:none;pointer-events:none}
+#tStick i{position:absolute;left:50%;top:50%;width:54px;height:54px;margin:-27px 0 0 -27px;border-radius:50%;background:rgba(238,243,247,.5)}#tStick.run i{background:rgba(255,200,90,.8)}
+#tStickHome{position:absolute;left:calc(70px + env(safe-area-inset-left,0px));bottom:calc(60px + env(safe-area-inset-bottom,0px));width:124px;height:124px;border-radius:50%;box-shadow:inset 0 0 0 1.5px rgba(238,243,247,.2);pointer-events:none}
+#tRotate{position:fixed;inset:0;z-index:30;display:none;place-items:center;background:#0a0e14;color:#eef3f7;font:700 15px/1.5 var(--f-mono);letter-spacing:.12em;text-transform:uppercase;text-align:center;padding:30px}
+@media (orientation:portrait){body.touch.playing #tRotate{display:grid}}
+body.touch .env{display:none}
+body.touch #scoreBox{left:calc(62px + env(safe-area-inset-left,0px));top:calc(10px + env(safe-area-inset-top,0px));transform:scale(.75);transform-origin:top left}
+body.touch .bl{left:calc(62px + env(safe-area-inset-left,0px));top:calc(60px + env(safe-area-inset-top,0px));bottom:auto;min-width:150px;transform:scale(.72);transform-origin:top left}
+body.touch .br{top:calc(10px + env(safe-area-inset-top,0px));bottom:auto;transform:scale(.62);transform-origin:top right}
+body.touch #feed{top:calc(120px + env(safe-area-inset-top,0px));transform:scale(.82);transform-origin:top right}
+body.touch #smHint,body.touch #wsHint{bottom:auto;top:30%}
 </style>
 
 <canvas id="gl"></canvas>
 
+
+<div id="touchUI">
+  <div id="tStickHome"></div><div id="tStick"><i></i></div>
+  <div class="sm" data-a="pause" style="left:calc(8px + env(safe-area-inset-left,0px));top:calc(10px + env(safe-area-inset-top,0px));width:44px">II</div>
+  <div class="sm" data-a="swap"  style="left:calc(8px + env(safe-area-inset-left,0px));top:calc(118px + env(safe-area-inset-top,0px))">Swap</div>
+  <div class="sm" data-a="axe"   style="left:calc(8px + env(safe-area-inset-left,0px));top:calc(154px + env(safe-area-inset-top,0px))">Axe</div>
+  <div class="sm" data-a="therm" style="left:calc(8px + env(safe-area-inset-left,0px));top:calc(190px + env(safe-area-inset-top,0px))">Therm</div>
+  <div class="sm" data-a="torch" style="left:calc(64px + env(safe-area-inset-left,0px));top:calc(118px + env(safe-area-inset-top,0px))">Torch</div>
+  <div class="sm" data-a="sled"  style="left:calc(64px + env(safe-area-inset-left,0px));top:calc(154px + env(safe-area-inset-top,0px))">Sled</div>
+  <div class="sm" data-a="ammo"  style="left:calc(64px + env(safe-area-inset-left,0px));top:calc(190px + env(safe-area-inset-top,0px))">Ammo</div>
+  <div class="sm" data-a="lo"    style="left:calc(120px + env(safe-area-inset-left,0px));top:calc(118px + env(safe-area-inset-top,0px))">Guns</div>
+  <div class="tb fire"  data-a="fire"   style="right:calc(26px + env(safe-area-inset-right,0px));bottom:calc(34px + env(safe-area-inset-bottom,0px));width:88px;height:88px">Fire</div>
+  <div class="tb"       data-a="aim"    style="right:calc(132px + env(safe-area-inset-right,0px));bottom:calc(96px + env(safe-area-inset-bottom,0px));width:60px;height:60px">Aim</div>
+  <div class="tb"       data-a="jump"   style="right:calc(32px + env(safe-area-inset-right,0px));bottom:calc(140px + env(safe-area-inset-bottom,0px));width:56px;height:56px">Jump</div>
+  <div class="tb"       data-a="crouch" style="right:calc(140px + env(safe-area-inset-right,0px));bottom:calc(22px + env(safe-area-inset-bottom,0px));width:54px;height:54px">Crouch</div>
+  <div class="tb"       data-a="prone"  style="right:calc(206px + env(safe-area-inset-right,0px));bottom:calc(30px + env(safe-area-inset-bottom,0px));width:48px;height:48px">Prone</div>
+  <div class="tb"       data-a="reload" style="right:calc(204px + env(safe-area-inset-right,0px));bottom:calc(100px + env(safe-area-inset-bottom,0px));width:50px;height:50px">Rld</div>
+  <div class="tb"       data-a="nade"   style="right:calc(100px + env(safe-area-inset-right,0px));bottom:calc(176px + env(safe-area-inset-bottom,0px));width:48px;height:48px">Frag</div>
+</div>
+<div id="tRotate">Turn your phone sideways to play</div>
 <div id="kcBars"><div></div><div></div><span>Kill cam</span></div>
 <div id="hud" hidden>
   <div class="env"><span>Air −18 °C</span><span id="windRd">Wind 20 km/h NE</span><span id="visRd">Vis 300 m</span></div>
@@ -5093,7 +5133,7 @@ function playerVisibility(){
   return lerp(P.crouchT > 0.5 ? 0.8 : 1, still ? 0.28 : 0.5, pr);
 }
 function updatePlayer(dt){
-  const ix = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0), iz = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0);
+  const ix = clamp((keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0) + TOUCH.mx, -1, 1), iz = clamp((keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0) + TOUCH.mz, -1, 1);
   const shift = keys.ShiftLeft || keys.ShiftRight;
   wsCheck();
   updateProne(dt, ix, iz);
@@ -5107,7 +5147,7 @@ function updatePlayer(dt){
   P.hold = damp(P.hold, holding ? 1 : 0, 6, dt);
   P.lean = damp(P.lean, sprinting ? 0 : (keys.KeyE ? 1 : 0) - (keys.KeyQ ? 1 : 0), 9, dt);
   const sy = Math.sin(P.yaw), cy = Math.cos(P.yaw);
-  let wx = -sy * iz + cy * ix, wz = -cy * iz - sy * ix; const wl = Math.hypot(wx, wz); if (wl > 0) { wx /= wl; wz /= wl; }
+  let wx = -sy * iz + cy * ix, wz = -cy * iz - sy * ix; const wl = Math.hypot(wx, wz); if (wl > 0) { const am = TOUCH.act ? Math.min(1, Math.hypot(TOUCH.mx, TOUCH.mz) * 1.2) : 1; wx *= am / wl; wz *= am / wl; }
   let spd = sprinting ? 6.4 : P.proneT > 0.5 ? 0.85 : P.crouchT > 0.5 ? 1.9 : 3.7; spd *= 1 - 0.42 * P.ads; P.fireSlow = damp(P.fireSlow || 0, firing ? 1 : 0, firing ? 10 : 3, dt); spd *= 1 - 0.55 * P.fireSlow; if (WPN.id === 'minigun') spd *= 0.74;
   if (wl > 0) { const ah = heightAt(P.pos.x + wx * 0.7, P.pos.z + wz * 0.7) - heightAt(P.pos.x, P.pos.z); if (ah > 0) spd *= 1 - Math.min(ah * 1.0, 0.55); }
   if (SM.on) smDrive(dt, ix, iz, shift); else if (WS.mode) wsFly(dt, ix, iz); else {
@@ -5375,7 +5415,7 @@ function updateSun(dt){
 
 // ================= menus & input =================
 function showPanel(id){ $('sheet').hidden = !id; ['pMain', 'pPause', 'pDead', 'pLoadout'].forEach(p => $(p).hidden = p !== id); $('hud').hidden = state === 'menu'; }
-function beginPlaying(){ state = 'playing'; showPanel(null); fixLoadout(); if (!LOADOUT.includes(WPN.id)) { P.reload = 0; const i = WEAPONS.findIndex(w => w.id === LOADOUT[0]); if (i >= 0) setWeapon(i); } $('hud').hidden = false; $('hint').textContent = dragLook ? 'Mouse capture unavailable here · move the mouse to look' : ''; if (wave === 0 && !NET.client) startWave(takeContinue()); }
+function beginPlaying(){ state = 'playing'; showPanel(null); fixLoadout(); if (!LOADOUT.includes(WPN.id)) { P.reload = 0; const i = WEAPONS.findIndex(w => w.id === LOADOUT[0]); if (i >= 0) setWeapon(i); } $('hud').hidden = false; $('hint').textContent = TOUCH.on ? 'Left thumb moves · right thumb looks · drag the fire button to aim while shooting' : dragLook ? 'Mouse capture unavailable here · move the mouse to look' : ''; if (wave === 0 && !NET.client) startWave(takeContinue()); }
 function onLockErr(){ if (!pendingStart) return; pendingStart = false; const msg = 'Click once more to capture the mouse.'; if (performance.now() - lastUnlock < 2500) { ['lockNote', 'lockNote2', 'lockNote3', 'lockNote4'].forEach(i => $(i) && ($(i).textContent = msg)); return; } dragLook = true; beginPlaying(); }
 function enterPlay(fresh){
   initAudio(); ['lockNote', 'lockNote2', 'lockNote3', 'lockNote4'].forEach(i => $(i) && ($(i).textContent = ''));
@@ -6220,6 +6260,71 @@ if (new URLSearchParams(location.search).get('duel')) setTimeout(() => { if (sta
 }
 // ================= controller support (PlayStation / Xbox pads via the Gamepad API) =================
 // Standard mapping: 0 ✕/A, 1 ○/B, 2 □/X, 3 △/Y, 4 L1, 5 R1, 6 L2, 7 R2, 8 Create/Share, 9 Options, 10 L3, 11 R3, 12-15 d-pad, 16 PS, 17 touchpad
+
+// ================= touch controls: floating stick on the left, look anywhere on the right, buttons on the right =================
+const TOUCH = { on: false, act: false, mx: 0, mz: 0, stick: null, look: null, fire: null, sx: 0, sy: 0, run: false };
+(() => {
+  const ui = $('touchUI'), stick = $('tStick'), knob = stick.firstElementChild, R = 52;
+  const enable = () => { if (TOUCH.on) return; TOUCH.on = true; dragLook = true; document.body.classList.add('touch'); };
+  if (matchMedia('(pointer: coarse)').matches && !matchMedia('(pointer: fine)').matches) enable();
+  addEventListener('pointerdown', e => { if (e.pointerType === 'touch') enable(); }, true);
+  const playing = () => state === 'playing';
+  setInterval(() => document.body.classList.toggle('playing', playing()), 150);
+  const look = (dx, dy) => {
+    const zoomK = P.ads > 0.5 ? clamp(camera.fov / 72, 0.15, 1) : 1, s = 0.0052 * SET.sens * zoomK * (1 - 0.3 * P.ads);
+    P.yaw -= dx * s; P.pitch = clamp(P.pitch - dy * s * (SET.inv ? -1 : 1), -1.45, 1.45);
+    P.swayX = clamp(P.swayX + dx * 0.03, -1.5, 1.5); P.swayY = clamp(P.swayY + dy * 0.03, -1.5, 1.5);
+  };
+  const stickTo = (x, y) => {
+    let dx = x - TOUCH.sx, dy = y - TOUCH.sy; const l = Math.hypot(dx, dy);
+    if (l > R) { dx *= R / l; dy *= R / l; }
+    knob.style.transform = 'translate(' + dx + 'px,' + dy + 'px)';
+    TOUCH.mx = dx / R; TOUCH.mz = -dy / R;
+    // push the stick all the way forward to sprint
+    const run = l > R * 0.95 && TOUCH.mz > 0.75; if (run !== TOUCH.run) { TOUCH.run = run; keys.ShiftLeft = run; stick.classList.toggle('run', run); }
+  };
+  const stickEnd = () => { TOUCH.stick = null; TOUCH.act = false; TOUCH.mx = TOUCH.mz = 0; stick.style.display = 'none'; if (TOUCH.run) { TOUCH.run = false; keys.ShiftLeft = false; stick.classList.remove('run'); } };
+  const tap = { pause: () => pause(), swap: () => { fixLoadout(); const k = LOADOUT.indexOf(WPN.id); slotWeapon((k + 1) % LOADOUT.length); },
+    axe: () => throwAxe(), therm: () => cycleThermal(), torch: () => toggleFlashlight(), sled: () => smToggle(), ammo: () => cycleAmmo(), lo: () => openLoadout(),
+    reload: () => startReload(), nade: () => playerNade(), prone: () => toggleProne(),
+    aim: el => { mouseR = !mouseR; el.classList.toggle('on', mouseR); },
+    crouch: el => { keys.KeyC = !keys.KeyC; el.classList.toggle('on', !!keys.KeyC); } };
+  ui.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'mouse') return; e.preventDefault(); if (!playing()) return;
+    const el = e.target.closest('[data-a]'), a = el && el.dataset.a;
+    try { ui.setPointerCapture(e.pointerId); } catch (err) {}
+    if (a) {
+      el.classList.add('dn'); el._pid = e.pointerId;
+      if (a === 'fire') { TOUCH.fire = { id: e.pointerId, x: e.clientX, y: e.clientY, el }; mouseL = true; semiQ = true; }
+      else if (a === 'jump') { keys.Space = true; el._hold = true; }
+      else if (tap[a]) tap[a](el);
+      return;
+    }
+    if (e.clientX < innerWidth * 0.45 && !TOUCH.stick) {
+      TOUCH.stick = e.pointerId; TOUCH.act = true; TOUCH.sx = e.clientX; TOUCH.sy = e.clientY;
+      stick.style.display = 'block'; stick.style.left = e.clientX + 'px'; stick.style.top = e.clientY + 'px'; knob.style.transform = '';
+    } else if (!TOUCH.look) TOUCH.look = { id: e.pointerId, x: e.clientX, y: e.clientY };
+  }, { passive: false });
+  ui.addEventListener('pointermove', e => {
+    if (e.pointerType === 'mouse') return; e.preventDefault();
+    if (e.pointerId === TOUCH.stick) { stickTo(e.clientX, e.clientY); return; }
+    // the look finger, or the fire finger dragged to aim while shooting
+    const L = TOUCH.look && TOUCH.look.id === e.pointerId ? TOUCH.look : TOUCH.fire && TOUCH.fire.id === e.pointerId ? TOUCH.fire : null;
+    if (L && playing()) { look(e.clientX - L.x, e.clientY - L.y); L.x = e.clientX; L.y = e.clientY; }
+  }, { passive: false });
+  const up = e => {
+    if (e.pointerType === 'mouse') return;
+    if (e.pointerId === TOUCH.stick) stickEnd();
+    if (TOUCH.look && TOUCH.look.id === e.pointerId) TOUCH.look = null;
+    if (TOUCH.fire && TOUCH.fire.id === e.pointerId) { mouseL = false; TOUCH.fire = null; }
+    for (const el of ui.querySelectorAll('.dn')) if (el._pid === e.pointerId) { el.classList.remove('dn'); if (el._hold) { el._hold = false; if (el.dataset.a === 'jump') keys.Space = false; } }
+  };
+  ui.addEventListener('pointerup', up); ui.addEventListener('pointercancel', up); ui.addEventListener('lostpointercapture', up);
+  // leaving play drops everything held so nothing sticks on the way back in
+  setInterval(() => { if (playing()) return; if (TOUCH.stick !== null) stickEnd(); TOUCH.look = null; if (TOUCH.fire) { TOUCH.fire = null; } for (const el of ui.querySelectorAll('.dn,.on')) el.classList.remove('dn', 'on'); if (TOUCH.on) { keys.KeyC = false; keys.Space = false; } }, 250);
+  // go full screen on the first deploy on a phone, where allowed
+  for (const id of ['play', 'cont']) { const b = $(id); if (b) b.addEventListener('click', () => { if (!TOUCH.on) return; const d = document.documentElement; try { const r = (d.requestFullscreen || d.webkitRequestFullscreen || (() => {})).call(d, { navigationUI: 'hide' }); if (r && r.catch) r.catch(() => {}); } catch (err) {} try { screen.orientation && screen.orientation.lock && screen.orientation.lock('landscape').catch(() => {}); } catch (err) {} }); }
+})();
 const PAD = { active: false, idx: -1, prev: [], lastT: 0, snapT: 0, ads: false, shots: 0, hp: 100, rumbleT: 0, navT: 0, focus: null };
 {
   const css = document.createElement('style');
