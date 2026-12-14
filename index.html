@@ -1021,7 +1021,7 @@ function updateFx(dt){
 
 // ================= audio =================
 let AC = null, master, revIn, noiseBuf, windF, windG, hissG, muted = false;
-const SET = { sens: 1, fov: 72, inv: false, master: 1, wind: 1, voice: 1, gore: false };
+const SET = { sens: 1, fov: 72, inv: false, master: 1, wind: 1, voice: 1, gore: false, snSens: 1 };
 try { Object.assign(SET, JSON.parse(localStorage.getItem('whiteout-settings') || '{}')); } catch (e) {}
 function initAudio(){
   if (AC) { if (AC.state === 'suspended') AC.resume(); return; }
@@ -5109,7 +5109,7 @@ function playerVisibility(){
   return lerp(P.crouchT > 0.5 ? 0.8 : 1, still ? 0.28 : 0.5, pr);
 }
 function updatePlayer(dt){
-  const ix = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0), iz = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0);
+  const ix = clamp((keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0) + SNAV.mx, -1, 1), iz = clamp((keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0) + SNAV.mz, -1, 1);
   const shift = keys.ShiftLeft || keys.ShiftRight;
   wsCheck();
   updateProne(dt, ix, iz);
@@ -5123,7 +5123,7 @@ function updatePlayer(dt){
   P.hold = damp(P.hold, holding ? 1 : 0, 6, dt);
   P.lean = damp(P.lean, sprinting ? 0 : (keys.KeyE ? 1 : 0) - (keys.KeyQ ? 1 : 0), 9, dt);
   const sy = Math.sin(P.yaw), cy = Math.cos(P.yaw);
-  let wx = -sy * iz + cy * ix, wz = -cy * iz - sy * ix; const wl = Math.hypot(wx, wz); if (wl > 0) { wx /= wl; wz /= wl; }
+  let wx = -sy * iz + cy * ix, wz = -cy * iz - sy * ix; const wl = Math.hypot(wx, wz); if (wl > 0) { const am = SNAV.act ? Math.min(1, Math.hypot(SNAV.mx, SNAV.mz) * 1.15) : 1; wx *= am / wl; wz *= am / wl; }
   let spd = sprinting ? 6.4 : P.proneT > 0.5 ? 0.85 : P.crouchT > 0.5 ? 1.9 : 3.7; spd *= 1 - 0.42 * P.ads; P.fireSlow = damp(P.fireSlow || 0, firing ? 1 : 0, firing ? 10 : 3, dt); spd *= 1 - 0.55 * P.fireSlow; if (WPN.id === 'minigun') spd *= 0.74;
   if (wl > 0) { const ah = heightAt(P.pos.x + wx * 0.7, P.pos.z + wz * 0.7) - heightAt(P.pos.x, P.pos.z); if (ah > 0) spd *= 1 - Math.min(ah * 1.0, 0.55); }
   if (SM.on) smDrive(dt, ix, iz, shift); else if (WS.mode) wsFly(dt, ix, iz); else {
@@ -6228,11 +6228,12 @@ if (new URLSearchParams(location.search).get('duel')) setTimeout(() => { if (sta
   const css = document.createElement('style');
   css.textContent = '.sets{display:grid;grid-template-columns:auto 1fr auto;gap:14px 16px;align-items:center;max-width:520px}.sets label{font:500 11px/1 var(--f-mono);letter-spacing:.12em;text-transform:uppercase;color:var(--frost)}.sets output{font:600 15px/1 var(--f-mono);color:var(--ice);min-width:48px;text-align:right}.sets input[type=range]{width:100%;accent-color:var(--blaze)}.sets input[type=checkbox]{accent-color:var(--blaze);width:18px;height:18px;justify-self:start}';
   document.head.appendChild(css);
-  const rows = [['sens', 'Mouse sensitivity', 0.2, 3, 0.05, v => v.toFixed(2) + '×'], ['fov', 'Field of view', 60, 100, 1, v => Math.round(v) + '°'], ['inv', 'Invert mouse Y'], ['gore', 'Ultragore · bodies explode'],
+  const rows = [['sens', 'Mouse sensitivity', 0.2, 3, 0.05, v => v.toFixed(2) + '×'], ['fov', 'Field of view', 60, 100, 1, v => Math.round(v) + '°'], ['inv', 'Invert mouse Y'], ['snSens', '3D mouse sensitivity', 0.2, 3, 0.05, v => v.toFixed(2) + '×'], ['gore', 'Ultragore · bodies explode'],
     ['master', 'Master volume', 0, 1.5, 0.05, v => Math.round(v * 100) + '%'], ['wind', 'Wind / white noise', 0, 1.5, 0.05, v => Math.round(v * 100) + '%'], ['voice', 'Voice chat volume', 0, 1, 0.05, v => Math.round(v * 100) + '%']];
   const pnl = document.createElement('div'); pnl.className = 'panel'; pnl.id = 'pSet'; pnl.hidden = true;
   pnl.innerHTML = '<p class="eyebrow"><b>Settings</b> · saved on this device</p><h2>Settings</h2><div class="sets">' + rows.map(r => r.length === 2 ? '<label for="set_' + r[0] + '">' + r[1] + '</label><input type="checkbox" id="set_' + r[0] + '"><span></span>'
     : '<label for="set_' + r[0] + '">' + r[1] + '</label><input type="range" id="set_' + r[0] + '" min="' + r[2] + '" max="' + r[3] + '" step="' + r[4] + '"><output id="out_' + r[0] + '"></output>').join('') + '</div>'
+    + '<div class="row" style="align-items:center"><button class="btn ghost" id="snConnect">Connect 3D mouse</button><span id="snStatus" style="font:500 11px/1.4 var(--f-mono);letter-spacing:.06em;color:var(--frost);max-width:300px">SpaceNavigator / SpaceMouse · push to move, twist to turn, tilt to look, lift to jump</span></div>'
     + '<div class="row"><button class="btn" id="setBack">Done</button><button class="btn ghost" id="setReset">Reset</button></div>';
   $('sheet').appendChild(pnl);
   const save = () => { try { localStorage.setItem('whiteout-settings', JSON.stringify(SET)); } catch (e) {} };
@@ -6246,7 +6247,8 @@ if (new URLSearchParams(location.search).get('duel')) setTimeout(() => { if (sta
     const t = ev.target; if (!t) return;
     if (t.classList && t.classList.contains('setOpen')) { from = t.dataset.setFrom; sync(); showPanel('pSet'); }
     else if (t.id === 'setBack') showPanel(from);
-    else if (t.id === 'setReset') { Object.assign(SET, { sens: 1, fov: 72, inv: false, master: 1, wind: 1, voice: 1, gore: false }); save(); sync(); apply(); }
+    else if (t.id === 'snConnect') snConnect();
+    else if (t.id === 'setReset') { Object.assign(SET, { sens: 1, fov: 72, inv: false, master: 1, wind: 1, voice: 1, gore: false, snSens: 1 }); save(); sync(); apply(); }
   }, true);
 }
 // ================= controller support (PlayStation / Xbox pads via the Gamepad API) =================
@@ -6305,11 +6307,69 @@ function padMenu(gp, pressed, dt){
 const PAD_HOLD = { 0: 'Space', 1: 'KeyC' };
 const PAD_TAP = { 2: 'KeyR', 4: 'KeyG', 5: 'KeyV', 8: 'KeyN', 11: 'KeyK', 12: 'KeyF', 13: 'KeyL', 14: 'KeyT', 15: 'KeyB' };
 let padLastFrame = performance.now();
+
+// ================= 3Dconnexion SpaceNavigator / SpaceMouse =================
+// push the cap to walk and strafe, twist to turn, tilt to look up and down, lift to jump, press down to crouch;
+// left button fires, right button aims. WebHID where the browser has it, the Gamepad API otherwise.
+const SNAV = { act: false, mx: 0, mz: 0, t: [0, 0, 0], r: [0, 0, 0], b: 0, prevB: 0, dev: null, src: '', jumpL: false, run: false, seenT: 0 };
+const SN_IDS = [{ vendorId: 0x256f }, { vendorId: 0x046d, productId: 0xc626 }, { vendorId: 0x046d, productId: 0xc627 }, { vendorId: 0x046d, productId: 0xc628 }, { vendorId: 0x046d, productId: 0xc629 }, { vendorId: 0x046d, productId: 0xc62b }, { vendorId: 0x046d, productId: 0xc603 }];
+const snStatus = txt => { const el = $('snStatus'); if (el) el.textContent = txt; };
+function snOnReport(e){
+  const d = e.data, i16 = o => d.byteLength >= o + 2 ? d.getInt16(o, true) / 350 : 0;
+  if (e.reportId === 1) { SNAV.t = [i16(0), i16(2), i16(4)]; if (d.byteLength >= 12) SNAV.r = [i16(6), i16(8), i16(10)]; }
+  else if (e.reportId === 2) SNAV.r = [i16(0), i16(2), i16(4)];
+  else if (e.reportId === 3) SNAV.b = d.byteLength ? d.getUint8(0) | (d.byteLength > 1 ? d.getUint8(1) << 8 : 0) : 0;
+  SNAV.seenT = performance.now();
+}
+async function snOpen(dev){
+  try { if (!dev.opened) await dev.open(); dev.addEventListener('inputreport', snOnReport); SNAV.dev = dev; SNAV.src = 'hid'; snStatus('Connected · ' + (dev.productName || '3D mouse')); feed('<b>3D mouse</b> connected<span>' + (dev.productName || 'SpaceNavigator') + '</span>'); }
+  catch (err) { snStatus('Could not open it: ' + (err && err.message || err) + '. Close 3DxWare / other apps using it and try again.'); }
+}
+async function snConnect(){
+  if (!navigator.hid) { snStatus('This browser has no WebHID. Use Chrome or Edge, opened from the downloaded file.'); return; }
+  try { const list = await navigator.hid.requestDevice({ filters: SN_IDS }); if (list && list[0]) snOpen(list[0]); else snStatus('No device picked'); }
+  catch (err) { snStatus('Not allowed here: ' + (err && err.message || err)); }
+}
+if (navigator.hid) {
+  navigator.hid.getDevices().then(ds => { const d = ds.find(x => SN_IDS.some(f => f.vendorId === x.vendorId && (!f.productId || f.productId === x.productId))); if (d) snOpen(d); }).catch(() => {});
+  navigator.hid.addEventListener('disconnect', e => { if (e.device === SNAV.dev) { SNAV.dev = null; SNAV.src = ''; snStatus('Disconnected'); } });
+}
+const snAx = v => { const a = Math.abs(v); return a < 0.1 ? 0 : Math.sign(v) * Math.min(1, (a - 0.1) / 0.75); };
+function snUpdate(dt){
+  // Gamepad API fallback: Chrome on Windows can list the SpaceNavigator as a non-standard pad with six axes
+  if (SNAV.src !== 'hid') {
+    const pads = navigator.getGamepads ? navigator.getGamepads() : []; let gp = null;
+    for (const g of pads) if (g && g.connected && g.mapping !== 'standard' && /3dconnexion|space ?(navigator|mouse|pilot|explorer)|046d.*c62|256f/i.test(g.id) && g.axes.length >= 6) { gp = g; break; }
+    if (gp) { if (SNAV.src !== 'pad') { SNAV.src = 'pad'; snStatus('Connected as a controller · ' + gp.id.slice(0, 40)); feed('<b>3D mouse</b> connected'); }
+      SNAV.t = [gp.axes[0], gp.axes[1], gp.axes[2]]; SNAV.r = [gp.axes[3], gp.axes[4], gp.axes[5]]; SNAV.b = (gp.buttons[0] && gp.buttons[0].pressed ? 1 : 0) | (gp.buttons[1] && gp.buttons[1].pressed ? 2 : 0); }
+    else if (SNAV.src === 'pad') { SNAV.src = ''; SNAV.t = [0, 0, 0]; SNAV.r = [0, 0, 0]; SNAV.b = 0; }
+  }
+  const on = !!SNAV.src && state === 'playing';
+  const tx = snAx(SNAV.t[0]), ty = snAx(SNAV.t[1]), tz = snAx(SNAV.t[2]), rx = snAx(SNAV.r[0]), rz = snAx(SNAV.r[2]);
+  SNAV.act = on && (tx !== 0 || ty !== 0);
+  SNAV.mx = on ? tx : 0; SNAV.mz = on ? -ty : 0;
+  if (on) {
+    const k = SET.snSens || 1, zoom = P.ads > 0.5 ? clamp(camera.fov / 72, 0.2, 1) : 1;
+    P.yaw -= rz * Math.abs(rz) * 2.8 * k * zoom * dt;
+    P.pitch = clamp(P.pitch - rx * Math.abs(rx) * 1.9 * k * zoom * dt * (SET.inv ? -1 : 1), -1.45, 1.45);
+    P.swayX = clamp(P.swayX - rz * 0.6, -1.5, 1.5);
+  }
+  // lift to jump, press down to crouch, shove it all the way forward to sprint
+  const lift = on && tz < -0.55, down = on && tz > 0.6, run = on && SNAV.mz > 0.92;
+  if (lift !== SNAV.jumpL) { SNAV.jumpL = lift; keys.Space = lift; }
+  if (down !== !!SNAV.crouch) { SNAV.crouch = down; keys.KeyC = down; }
+  if (run !== SNAV.run) { SNAV.run = run; keys.ShiftLeft = run; }
+  const b = on ? SNAV.b : 0;
+  if ((b & 1) !== (SNAV.prevB & 1)) { mouseL = !!(b & 1); if (b & 1) semiQ = true; }
+  if ((b & 2) !== (SNAV.prevB & 2)) mouseR = !!(b & 2);
+  SNAV.prevB = b;
+}
 // stick value relative to where it rested when the pad was first seen, with a dead zone
 function padAx(gp, i){ const v = (gp.axes[i] || 0) - ((PAD.rest && PAD.rest[i]) || 0); return Math.abs(v) < 0.12 ? 0 : clamp(v, -1, 1); }
 function padLoop(){
   requestAnimationFrame(padLoop);
   const now = performance.now(), dt = Math.min((now - padLastFrame) / 1000, 0.05); padLastFrame = now;
+  snUpdate(dt);
   const pads = navigator.getGamepads ? navigator.getGamepads() : [];
   let gp = null; for (const g of pads) if (g && g.connected && g.mapping === 'standard') { gp = g; break; }
   if (!gp) { if (PAD.active) { PAD.active = false; for (const c of Object.values(PAD_HOLD)) if (keys[c]) padKey(c, false); } return; }
