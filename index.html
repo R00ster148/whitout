@@ -1021,7 +1021,7 @@ function updateFx(dt){
 
 // ================= audio =================
 let AC = null, master, revIn, noiseBuf, windF, windG, hissG, muted = false;
-const SET = { sens: 1, fov: 72, inv: false, master: 1, wind: 1, voice: 1, gore: false, snSens: 1 };
+const SET = { sens: 1, fov: 72, inv: false, master: 1, wind: 1, voice: 1, gore: false, snSens: 1, snPitch: true, wheel: true };
 try { Object.assign(SET, JSON.parse(localStorage.getItem('whiteout-settings') || '{}')); } catch (e) {}
 function initAudio(){
   if (AC) { if (AC.state === 'suspended') AC.resume(); return; }
@@ -5403,7 +5403,7 @@ function enterPlay(fresh){
   try { const r = canvas.requestPointerLock(); if (r && r.catch) r.catch(onLockErr); } catch (e) { onLockErr(); }
 }
 let wheelT = 0;
-addEventListener('wheel', e => { if (state !== 'playing' || performance.now() - wheelT < 120 || Math.abs(e.deltaY) < 4) return; wheelT = performance.now(); fixLoadout(); const k = Math.max(0, LOADOUT.indexOf(WPN.id)), n = LOADOUT.length; slotWeapon((k + (e.deltaY > 0 ? 1 : n - 1)) % n); }, { passive: true });
+addEventListener('wheel', e => { if (state !== 'playing' || !SET.wheel || (SNAV.src && performance.now() - SNAV.movedT < 1500)) return; const px = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY; if (Math.abs(px) < 50 || performance.now() - wheelT < 180) return; wheelT = performance.now(); fixLoadout(); const k = Math.max(0, LOADOUT.indexOf(WPN.id)), n = LOADOUT.length; slotWeapon((k + (e.deltaY > 0 ? 1 : n - 1)) % n); }, { passive: true });
 // ---- loadout: the campaign carries every gun you own; multiplayer is one main gun plus the 1911 ----
 const isMP = () => NET.on || DUEL.on;
 let MP_MAIN = (() => { try { return localStorage.getItem('whiteout-mp-main') || 'ar4'; } catch (e) { return 'ar4'; } })();
@@ -6228,7 +6228,7 @@ if (new URLSearchParams(location.search).get('duel')) setTimeout(() => { if (sta
   const css = document.createElement('style');
   css.textContent = '.sets{display:grid;grid-template-columns:auto 1fr auto;gap:14px 16px;align-items:center;max-width:520px}.sets label{font:500 11px/1 var(--f-mono);letter-spacing:.12em;text-transform:uppercase;color:var(--frost)}.sets output{font:600 15px/1 var(--f-mono);color:var(--ice);min-width:48px;text-align:right}.sets input[type=range]{width:100%;accent-color:var(--blaze)}.sets input[type=checkbox]{accent-color:var(--blaze);width:18px;height:18px;justify-self:start}';
   document.head.appendChild(css);
-  const rows = [['sens', 'Mouse sensitivity', 0.2, 3, 0.05, v => v.toFixed(2) + '×'], ['fov', 'Field of view', 60, 100, 1, v => Math.round(v) + '°'], ['inv', 'Invert mouse Y'], ['snSens', '3D mouse sensitivity', 0.2, 3, 0.05, v => v.toFixed(2) + '×'], ['gore', 'Ultragore · bodies explode'],
+  const rows = [['sens', 'Mouse sensitivity', 0.2, 3, 0.05, v => v.toFixed(2) + '×'], ['fov', 'Field of view', 60, 100, 1, v => Math.round(v) + '°'], ['inv', 'Invert mouse Y'], ['snSens', '3D mouse sensitivity', 0.2, 3, 0.05, v => v.toFixed(2) + '×'], ['snPitch', '3D mouse · tilt to look up/down'], ['wheel', 'Mouse wheel switches guns'], ['gore', 'Ultragore · bodies explode'],
     ['master', 'Master volume', 0, 1.5, 0.05, v => Math.round(v * 100) + '%'], ['wind', 'Wind / white noise', 0, 1.5, 0.05, v => Math.round(v * 100) + '%'], ['voice', 'Voice chat volume', 0, 1, 0.05, v => Math.round(v * 100) + '%']];
   const pnl = document.createElement('div'); pnl.className = 'panel'; pnl.id = 'pSet'; pnl.hidden = true;
   pnl.innerHTML = '<p class="eyebrow"><b>Settings</b> · saved on this device</p><h2>Settings</h2><div class="sets">' + rows.map(r => r.length === 2 ? '<label for="set_' + r[0] + '">' + r[1] + '</label><input type="checkbox" id="set_' + r[0] + '"><span></span>'
@@ -6248,7 +6248,7 @@ if (new URLSearchParams(location.search).get('duel')) setTimeout(() => { if (sta
     if (t.classList && t.classList.contains('setOpen')) { from = t.dataset.setFrom; sync(); showPanel('pSet'); }
     else if (t.id === 'setBack') showPanel(from);
     else if (t.id === 'snConnect') snConnect();
-    else if (t.id === 'setReset') { Object.assign(SET, { sens: 1, fov: 72, inv: false, master: 1, wind: 1, voice: 1, gore: false, snSens: 1 }); save(); sync(); apply(); }
+    else if (t.id === 'setReset') { Object.assign(SET, { sens: 1, fov: 72, inv: false, master: 1, wind: 1, voice: 1, gore: false, snSens: 1, snPitch: true, wheel: true }); save(); sync(); apply(); }
   }, true);
 }
 // ================= controller support (PlayStation / Xbox pads via the Gamepad API) =================
@@ -6311,7 +6311,7 @@ let padLastFrame = performance.now();
 // ================= 3Dconnexion SpaceNavigator / SpaceMouse =================
 // push the cap to walk and strafe, twist to turn, tilt to look up and down, lift to jump, press down to crouch;
 // left button fires, right button aims. WebHID where the browser has it, the Gamepad API otherwise.
-const SNAV = { act: false, mx: 0, mz: 0, t: [0, 0, 0], r: [0, 0, 0], b: 0, prevB: 0, dev: null, src: '', jumpL: false, run: false, seenT: 0 };
+const SNAV = { movedT: -1e9, act: false, mx: 0, mz: 0, t: [0, 0, 0], r: [0, 0, 0], b: 0, prevB: 0, dev: null, src: '', jumpL: false, run: false, seenT: 0 };
 const SN_IDS = [{ vendorId: 0x256f }, { vendorId: 0x046d, productId: 0xc626 }, { vendorId: 0x046d, productId: 0xc627 }, { vendorId: 0x046d, productId: 0xc628 }, { vendorId: 0x046d, productId: 0xc629 }, { vendorId: 0x046d, productId: 0xc62b }, { vendorId: 0x046d, productId: 0xc603 }];
 const snStatus = txt => { const el = $('snStatus'); if (el) el.textContent = txt; };
 function snOnReport(e){
@@ -6334,7 +6334,7 @@ if (navigator.hid) {
   navigator.hid.getDevices().then(ds => { const d = ds.find(x => SN_IDS.some(f => f.vendorId === x.vendorId && (!f.productId || f.productId === x.productId))); if (d) snOpen(d); }).catch(() => {});
   navigator.hid.addEventListener('disconnect', e => { if (e.device === SNAV.dev) { SNAV.dev = null; SNAV.src = ''; snStatus('Disconnected'); } });
 }
-const snAx = v => { const a = Math.abs(v); return a < 0.1 ? 0 : Math.sign(v) * Math.min(1, (a - 0.1) / 0.75); };
+const snAx = (v, dz = 0.1) => { const a = Math.abs(v); return a < dz ? 0 : Math.sign(v) * Math.min(1, (a - dz) / (0.85 - dz)); };
 function snUpdate(dt){
   // Gamepad API fallback: Chrome on Windows can list the SpaceNavigator as a non-standard pad with six axes
   if (SNAV.src !== 'hid') {
@@ -6345,7 +6345,11 @@ function snUpdate(dt){
     else if (SNAV.src === 'pad') { SNAV.src = ''; SNAV.t = [0, 0, 0]; SNAV.r = [0, 0, 0]; SNAV.b = 0; }
   }
   const on = !!SNAV.src && state === 'playing';
-  const tx = snAx(SNAV.t[0]), ty = snAx(SNAV.t[1]), tz = snAx(SNAV.t[2]), rx = snAx(SNAV.r[0]), rz = snAx(SNAV.r[2]);
+  const tx = snAx(SNAV.t[0]), ty = snAx(SNAV.t[1]), tz = snAx(SNAV.t[2]), rz = snAx(SNAV.r[2], 0.14);
+  // pushing the cap always tilts it a little: only count a tilt as 'look' when it clearly outweighs the push
+  const push = Math.max(Math.abs(SNAV.t[0]), Math.abs(SNAV.t[1])), tiltRaw = Math.abs(SNAV.r[0]);
+  const rx = SET.snPitch && tiltRaw > push * 1.4 ? snAx(SNAV.r[0], 0.3) : 0;
+  if (push > 0.1 || tiltRaw > 0.1 || Math.abs(SNAV.r[2]) > 0.1 || Math.abs(SNAV.t[2]) > 0.1) SNAV.movedT = performance.now();
   SNAV.act = on && (tx !== 0 || ty !== 0);
   SNAV.mx = on ? tx : 0; SNAV.mz = on ? -ty : 0;
   if (on) {
