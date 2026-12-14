@@ -3140,7 +3140,7 @@ const SM = { on: false, pos: V(), yaw: 0, speed: 0, vy: 0, air: false, pitch: 0,
 }
 function smPark(){
   SM.on = false; SM.speed = 0; SM.vy = 0; SM.air = false; SM.yaw = 0.4 + Math.PI * 0.15;
-  SM.pos.set(5.5, 0, 7); collide(SM.pos, 1.1, false, HALF - 30); SM.pos.y = heightAt(SM.pos.x, SM.pos.z); SM.prevG = SM.pos.y; SM.g.visible = true; smPose(1);
+  SM.pos.set(5.5, heightAt(5.5, 7), 7); collide(SM.pos, 1.1, false, HALF - 30); SM.pos.y = heightAt(SM.pos.x, SM.pos.z); SM.prevG = SM.pos.y; SM.g.visible = true; smPose(1);
 }
 function smPose(dt){
   const fx = -Math.sin(SM.yaw), fz = -Math.cos(SM.yaw), rx = Math.cos(SM.yaw), rz = -Math.sin(SM.yaw);
@@ -3161,7 +3161,7 @@ function smToggle(){
       P.pos.set(SM.pos.x - rx * 1.2, SM.pos.y + 0.3, SM.pos.z - rz * 1.2); collide(P.pos, 0.38, false, HALF - 30);
       P.pos.y = Math.max(P.pos.y, heightAt(P.pos.x, P.pos.z)); P.vel.set(fx * SM.speed * 0.85, SM.vy + 1.5, fz * SM.speed * 0.85); P.onGround = false;
     } else {
-      P.pos.set(SM.pos.x - rx * 1.4, 0, SM.pos.z - rz * 1.4); collide(P.pos, 0.38, false, HALF - 30); P.pos.y = heightAt(P.pos.x, P.pos.z);
+      P.pos.set(SM.pos.x - rx * 1.4, heightAt(SM.pos.x - rx * 1.4, SM.pos.z - rz * 1.4), SM.pos.z - rz * 1.4); collide(P.pos, 0.38, false, HALF - 30); P.pos.y = heightAt(P.pos.x, P.pos.z);
       P.vel.set(fx * SM.speed * 0.3, 0, fz * SM.speed * 0.3); P.onGround = true;
     }
     if (AC) sndClick(AC.currentTime, 900, 0.3);
@@ -3310,7 +3310,7 @@ function sledSteer(v, dt){
   const want = Math.atan2(-(v.way.x - v.pos.x), -(v.way.z - v.pos.z));
   let dy = ((want - v.yaw + Math.PI) % TAU + TAU) % TAU - Math.PI;
   // look ahead for rocks and cover
-  const fx = -Math.sin(v.yaw), fz = -Math.cos(v.yaw), probe = V(v.pos.x + fx * 7, 0, v.pos.z + fz * 7), px = probe.x, pz = probe.z; collide(probe, 1.3, false, HALF - 30);
+  const fx = -Math.sin(v.yaw), fz = -Math.cos(v.yaw), probe = V(v.pos.x + fx * 7, v.pos.y, v.pos.z + fz * 7), px = probe.x, pz = probe.z; collide(probe, 1.3, false, HALF - 30);
   const ox = probe.x - px, oz = probe.z - pz; if (ox * ox + oz * oz > 1e-4) dy += Math.sign(ox * Math.cos(v.yaw) - oz * Math.sin(v.yaw) || 1) * -0.9;
   if (!v.air) v.yaw += clamp(dy, -1, 1) * 1.6 * clamp(v.speed / 6, 0.2, 1) * dt;
   const target = Math.abs(dy) > 0.6 ? 11 : 19;
@@ -4006,9 +4006,10 @@ function wsFly(dt, ix, iz){
   }
   const prev = P.pos.clone();
   P.pos.addScaledVector(P.vel, dt);
+  { const st = groundAt(P.pos.x, P.pos.z, prev.y); if (st > P.pos.y && prev.y >= st - 0.05) P.pos.y = st; }
   collide(P.pos, 0.38, false, HALF - 30);
   if (WS.mode === 'glide' && prev.distanceTo(P.pos) < P.vel.length() * dt * 0.6 && WS.v > 18) { damagePlayer(Math.min(120, WS.v * 2), 0); WS.v *= 0.3; }   // slammed into a tree
-  const g = heightAt(P.pos.x, P.pos.z);
+  const g = groundAt(P.pos.x, P.pos.z, P.pos.y);
   if (P.pos.y <= g) {
     const sp = P.vel.length(), wasGlide = WS.mode === 'glide';
     P.pos.y = g; P.onGround = true; WS.mode = null; WS.chute.visible = false; P.roll = 0;
@@ -4553,12 +4554,19 @@ function resetAxes(){ for (const a of AXE.list) if (a.g.parent) a.g.parent.remov
 
 // ================= collision & rays =================
 const _near = [];
+// the surface under you: terrain, or the top of anything you're standing on (only things you could be on top of: below y + 0.55)
+function groundAt(x, z, y, rad = 0.3){
+  let g = heightAt(x, z);
+  for (const c of covers) { if (c.top <= g || c.top > y + 0.55) continue; if (Math.abs(x - c.x) > c.hx + rad || Math.abs(z - c.z) > c.hz + rad) continue; g = c.top; }
+  return g;
+}
 function collide(p, rad, wide, bnd = BOUND){
   treesNear(p.x, p.z, _near);
-  for (const t of _near) { const dx = p.x - t.x, dz = p.z - t.z, r = (wide ? 1.05 * t.s : t.tr) + rad, d2 = dx * dx + dz * dz; if (d2 < r * r && d2 > 1e-6) { const d = Math.sqrt(d2); p.x = t.x + dx / d * r; p.z = t.z + dz / d * r; } }
+  for (const t of _near) { if (p.y > t.y0 + TREE_H * t.s * 0.9) continue; const dx = p.x - t.x, dz = p.z - t.z, r = (wide ? 1.05 * t.s : t.tr) + rad, d2 = dx * dx + dz * dz; if (d2 < r * r && d2 > 1e-6) { const d = Math.sqrt(d2); p.x = t.x + dx / d * r; p.z = t.z + dz / d * r; } }
   for (const r of rocks) { const dx = p.x - r.x, dz = p.z - r.z, rr = r.r + rad, d2 = dx * dx + dz * dz; if (d2 < rr * rr && d2 > 1e-6 && p.y < r.top) { const d = Math.sqrt(d2); p.x = r.x + dx / d * rr; p.z = r.z + dz / d * rr; } }
   for (const c of covers) {
     if (Math.abs(p.x - c.x) > c.hx + 2 || Math.abs(p.z - c.z) > c.hz + 2) continue;
+    if (p.y >= c.top - 0.02) continue;   // above it: fly over, walk on top
     const cx = clamp(p.x, c.x - c.hx, c.x + c.hx), cz = clamp(p.z, c.z - c.hz, c.z + c.hz); const dx = p.x - cx, dz = p.z - cz, d2 = dx * dx + dz * dz;
     if (d2 < rad * rad) { if (d2 > 1e-8) { const d = Math.sqrt(d2); p.x = cx + dx / d * rad; p.z = cz + dz / d * rad; }
       else { const ox = c.hx + rad - Math.abs(p.x - c.x), oz = c.hz + rad - Math.abs(p.z - c.z); if (ox < oz) p.x += Math.sign(p.x - c.x || 1) * ox; else p.z += Math.sign(p.z - c.z || 1) * oz; } }
@@ -4632,7 +4640,7 @@ function spawnEnemy(){
   }
   const s = buildSoldier();
   const e = Object.assign(s, { pos: V(x, 0, z), yaw: rand() * TAU, hp: 100, state: 'patrol', target: V(), lastSeen: V(), aware: 0, see: false, losT: rand() * 0.3, lostT: 0, fireT: 1 + rand(), burst: 0, strafe: 0, strafeT: 0, crouch: false, crouchAmt: 0, prefDist: 7 + rand() * 12, stepAcc: 0, stepSide: 1, snap: null, flinch: 0, flinchZ: 0, flashT: 0, dead: false, deadT: 0, patrolT: 0, fallDir: 1, aimAmt: 0, aimPitch: 0, cover: null, coverT: 0, peek: false, peekT: 0, suppress: 0, breathT: rand() * 3, stepPh: 0, rifleDropped: false, rVel: V(), rSpin: V(), fallAng: 0, fallVel: 0, coverSearchT: 0 });
-  collide(e.pos, 0.4, true); e.pos.y = heightAt(e.pos.x, e.pos.z);
+  e.pos.y = heightAt(e.pos.x, e.pos.z); collide(e.pos, 0.4, true); e.pos.y = heightAt(e.pos.x, e.pos.z);
   applyType(e);
   e.post = e.pos.clone(); e.spawnT = time; e.role = e.type === 'rusher' ? 'advance' : e.type === 'sniper' ? 'hold' : rand() < 0.55 ? 'hold' : 'advance';
   newPatrol(e);
@@ -5117,9 +5125,11 @@ function updatePlayer(dt){
   if (keys.Space && P.onGround && P.crouchT < 0.5 && P.proneT < 0.2 && !P.jumpLatch) { P.vel.y = 5.6; P.onGround = false; P.jumpLatch = true; sndCrunch(0.6); }
   if (!keys.Space) P.jumpLatch = false;
   P.vel.y -= 19 * dt;
-  P.pos.x += P.vel.x * dt; P.pos.z += P.vel.z * dt; P.pos.y += P.vel.y * dt;
+  const py0 = P.pos.y; P.pos.x += P.vel.x * dt; P.pos.z += P.vel.z * dt; P.pos.y += P.vel.y * dt;
+  // step up onto logs, barriers and crates; land on top of things instead of being shoved off them
+  { const st = groundAt(P.pos.x, P.pos.z, Math.max(P.pos.y, py0), 0.42); if (st > P.pos.y && (P.onGround ? st - P.pos.y <= 0.55 : py0 >= st - 0.05)) P.pos.y = st; }
   collide(P.pos, 0.38, false, HALF - 30);
-  const g = heightAt(P.pos.x, P.pos.z), wasAir = !P.onGround;
+  const g = groundAt(P.pos.x, P.pos.z, P.pos.y), wasAir = !P.onGround;
   if (P.pos.y <= g || (P.onGround && P.pos.y - g < 0.4 && P.vel.y <= 0)) {
     if (wasAir && P.vel.y < -4) { P.landDip = Math.min(-P.vel.y * 0.012, 0.12); sndCrunch(1.1); snowHit(V(P.pos.x, g, P.pos.z), null); footprint(P.pos.x - Math.cos(P.yaw) * 0.12, P.pos.z + Math.sin(P.yaw) * 0.12, P.yaw); footprint(P.pos.x + Math.cos(P.yaw) * 0.12, P.pos.z - Math.sin(P.yaw) * 0.12, P.yaw); }
     P.pos.y = g; P.vel.y = 0; P.onGround = true;
@@ -5720,7 +5730,8 @@ function sbUpdate(dt){
 }
 
 // ================= free-for-all (up to 6): rooms relayed by the whiteout-rooms worker, WebRTC voice mesh, text chat =================
-const DUEL = { on: false, ws: null, id: null, room: '', name: 'Player', peers: new Map(), kills: 0, deaths: 0, goal: 10, max: 6, sendT: 0, shots: [], hq: new Map(),
+const TAB_ID = Math.random().toString(36).slice(2);
+const DUEL = { myIds: new Set(), on: false, ws: null, id: null, room: '', name: 'Player', peers: new Map(), kills: 0, deaths: 0, goal: 10, max: 6, sendT: 0, shots: [], hq: new Map(),
   mic: null, micP: null, muted: false, typing: false, remote: false, nuking: false, deadSent: false, lastHit: null, joined: false, selfMode: null };
 const DUEL_WS = 'wss://whiteout-rooms.r00ster.workers.dev';
 function duelUrl(code){ const q = new URLSearchParams(location.search).get('ws'); return (q ? q.replace(/\/$/, '') : DUEL_WS) + '/room/D' + code; }
@@ -5768,15 +5779,16 @@ function duelHud(){
   const sc = $('duelScore'); sc.hidden = !DUEL.on; $('sbQuit').hidden = !(DUEL.on || SB.on);
   if (!DUEL.on) { $('netBox').textContent = ''; return; }
   const rows = [{ me: true, name: 'You', k: DUEL.kills, mode: DUEL.selfMode, col: '#9fd0ff' }];
-  for (const p of DUEL.peers.values()) rows.push({ name: p.name, k: p.kills, mode: p.mode, col: p.col });
+  for (const p of DUEL.peers.values()) if (!p.ghost) rows.push({ name: p.name, k: p.kills, mode: p.mode, col: p.col });
   rows.sort((a, b) => b.k - a.k);
   const top = rows[0].k;
   sc.innerHTML = DUEL.peers.size ? rows.map(r => '<span class="' + (r.me ? 'me ' : '') + (r.k === top && top > 0 ? 'lead' : '') + '"><i style="font-style:normal;color:' + r.col + '">' + dEsc(r.name) + '</i>' + micIcon(r.mode) + '<b>' + r.k + '</b></span>').join('')
     : '<span>Waiting for players · room ' + DUEL.room + '</span>';
-  $('netBox').textContent = 'FFA · room ' + DUEL.room + ' · ' + (DUEL.peers.size + 1) + '/' + DUEL.max + ' · first to ' + DUEL.goal + ' · mic ' + (DUEL.mic ? (DUEL.muted ? 'muted (K)' : 'on (K)') : 'off');
+  $('netBox').textContent = 'FFA · room ' + DUEL.room + ' · ' + ([...DUEL.peers.values()].filter(p => !p.ghost).length + 1) + '/' + DUEL.max + ' · first to ' + DUEL.goal + ' · mic ' + (DUEL.mic ? (DUEL.muted ? 'muted (K)' : 'on (K)') : 'off');
 }
 
 // ---- connection ----
+try { if (window.BroadcastChannel) { const bc = new BroadcastChannel('whiteout-rooms'); bc.onmessage = e => { const d = e.data || {}; if (d.t === 'joined' && d.tab !== TAB_ID && DUEL.on && d.room === DUEL.room) { duelLeave(true); feed('<b>Left room ' + d.room + '</b><span>you joined it in another tab</span>'); } }; } } catch (e) {}
 function duelJoin(code, name){
   duelLeave(true);
   code = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || Math.random().toString(36).slice(2, 7).toUpperCase();
@@ -5819,10 +5831,10 @@ function duelFull(){
 }
 function inviteLink(){ const u = new URL(location.href), w = u.searchParams.get('ws'); u.search = ''; u.searchParams.set('duel', DUEL.room); if (w) u.searchParams.set('ws', w); return u.toString(); }
 function addPeer(id, name){
-  if (id === DUEL.id) return null;
+  if (id === DUEL.id || DUEL.myIds.has(id)) return null;
   let p = DUEL.peers.get(id); if (p) return p;
   const used = new Set([...DUEL.peers.values()].map(q => q.col)), col = PEER_COLS.find(c => !used.has(c)) || PEER_COLS[DUEL.peers.size % PEER_COLS.length];
-  p = { id, name: String(name || 'Player').slice(0, 14), col, s: null, buf: null, off: undefined, rT: 0, av: null, sled: null, pc: null, iceQ: [], rMeter: null, audio: null, kills: 0, deaths: 0, mode: 'none' };
+  p = { id, name: String(name || 'Player').slice(0, 14), col, s: null, buf: null, off: undefined, rT: 0, av: null, sled: null, pc: null, iceQ: [], rMeter: null, audio: null, kills: 0, deaths: 0, mode: 'none', seen: performance.now(), ghost: false };
   DUEL.peers.set(id, p); return p;
 }
 function removePeer(id){
@@ -5837,8 +5849,11 @@ function duelMsg(m){
     case 'full': duelFull(); return;
     case 'welcome': {
       if (m.peers.length >= DUEL.max) { duelFull(); return; }
-      DUEL.id = m.id;
-      for (const q of m.peers) addPeer(q.id, q.name);
+      // our own old connections can still be in the room after a reconnect: never show them as other players
+      if (DUEL.id) DUEL.myIds.add(DUEL.id); DUEL.id = m.id; DUEL.myIds.add(m.id);
+      for (const q of m.peers) if (!DUEL.myIds.has(q.id)) addPeer(q.id, q.name);
+      { const old = [...DUEL.myIds].filter(i => i !== DUEL.id); if (old.length) setTimeout(() => dSend({ t: 'gone', f: DUEL.id, ids: old }), 300); }
+      try { if (window.BroadcastChannel) { DUEL.bc = DUEL.bc || new BroadcastChannel('whiteout-rooms'); DUEL.bc.postMessage({ t: 'joined', room: DUEL.room, tab: TAB_ID }); } } catch (e) {}
       try { history.replaceState(null, '', inviteLink()); } catch (e) {}
       duelStatus('In room <b>' + DUEL.room + '</b> · <a href="#" id="dCopy">copy invite link</a>');
       const c = $('dCopy'); if (c) c.onclick = ev => { ev.preventDefault(); const l = inviteLink(); try { navigator.clipboard.writeText(l); c.textContent = 'copied'; } catch (e) { prompt('Invite link', l); } };
@@ -5862,7 +5877,9 @@ function duelMsg(m){
     }
   }
   const p = m.f && m.f !== DUEL.id ? (DUEL.peers.get(m.f) || addPeer(m.f, m.n || 'Player')) : null; if (!p) return;
+  p.seen = performance.now(); if (p.ghost) { p.ghost = false; duelHud(); }
   switch (m.t) {
+    case 'gone': for (const id of m.ids || []) if (id !== DUEL.id) removePeer(id); duelHud(); break;
     case 'p': duelSnap(p, m); if (m.sh) for (const s of m.sh) duelPeerShot(p, s); break;
     case 'hello': dSend({ to: p.id, t: 'score', f: DUEL.id, k: DUEL.kills, d: DUEL.deaths }); break;
     case 'score': p.kills = m.k || 0; p.deaths = m.d || 0; duelHud(); break;
@@ -6104,11 +6121,11 @@ function duelSpawnPoint(){
 function duelParkSled(){
   SM.on = false; SM.speed = 0; SM.vy = 0; SM.air = false; SM.yaw = P.yaw;
   const rx = Math.cos(P.yaw), rz = -Math.sin(P.yaw);
-  SM.pos.set(P.pos.x + rx * 4, 0, P.pos.z + rz * 4); collide(SM.pos, 1.1, false, HALF - 30); SM.pos.y = heightAt(SM.pos.x, SM.pos.z); SM.prevG = SM.pos.y;
+  SM.pos.set(P.pos.x + rx * 4, heightAt(P.pos.x + rx * 4, P.pos.z + rz * 4), P.pos.z + rz * 4); collide(SM.pos, 1.1, false, HALF - 30); SM.pos.y = heightAt(SM.pos.x, SM.pos.z); SM.prevG = SM.pos.y;
   SM.g.visible = false; SM.pos.set(0, -500, 0);
 }
 function duelPlace(){
-  const sp = duelSpawnPoint(); P.pos.set(sp.x, 0, sp.z); collide(P.pos, 0.4); P.pos.y = heightAt(P.pos.x, P.pos.z); P.vel.set(0, 0, 0); P.yaw = sp.yaw; P.pitch = 0;
+  const sp = duelSpawnPoint(); P.pos.set(sp.x, heightAt(sp.x, sp.z), sp.z); collide(P.pos, 0.4); P.pos.y = heightAt(P.pos.x, P.pos.z); P.vel.set(0, 0, 0); P.yaw = sp.yaw; P.pitch = 0;
 }
 function duelArm(){ WEAPONS.forEach(w => { w.owned = true; AMMO[w.id] = { mag: w.cap, reserve: w.cap * 4 }; }); P.mag = WPN.cap; P.reserve = WPN.cap * 4; nadeCount = 3; }
 function duelStart(){
@@ -6139,6 +6156,9 @@ function duelTick(dt){
   const selfMode = !DUEL.mic || DUEL.muted ? 'muted' : voiceTalking(DUEL.lMeter, dt) ? 'talk' : 'none';
   if (selfMode !== DUEL.selfMode) { DUEL.selfMode = selfMode; changed = true; }
   for (const p of DUEL.peers.values()) {
+    // a connection that never sends anything (a dead socket the server hasn't noticed, a tab sitting on the menu) isn't a player
+    const ghost = performance.now() - (p.seen || 0) > 12000; if (ghost !== p.ghost) { p.ghost = ghost; changed = true; }
+    if (p.ghost) { if (p.av) p.av.g.visible = false; continue; }
     const mode = p.s && p.s.mu ? 'muted' : voiceTalking(p.rMeter, dt) ? 'talk' : 'none';
     if (mode !== p.mode) { p.mode = mode; changed = true; }
     if (!p.av && soldierAsset && state !== 'menu' && !madeOne) { madeOne = true; duelMakeAvatar(p); }
