@@ -75,6 +75,7 @@ canvas#gl{position:fixed;inset:0;width:100%;height:100%;display:block;cursor:cro
 
 .sheet{position:fixed;inset:0;display:flex;align-items:center;overflow-y:auto;background:linear-gradient(100deg,rgba(9,13,18,.88) 0%,rgba(9,13,18,.6) 46%,rgba(9,13,18,.05) 100%);padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:32px;box-sizing:border-box}
 .panel{max-width:560px;margin-left:clamp(0px,6vw,96px);display:flex;flex-direction:column;gap:22px}
+.sheet{align-items:flex-start}.sheet>.panel{margin-top:auto;margin-bottom:auto}#pRoom{gap:14px}#pRoom h2{font-size:clamp(34px,5.5vw,60px)}
 .eyebrow{margin:0;font:500 12px/1.4 var(--f-mono);letter-spacing:.14em;text-transform:uppercase;color:var(--frost)}
 .eyebrow b{color:var(--blaze);font-weight:500}
 h1{margin:0;font:800 clamp(72px,14vw,148px)/.82 var(--f-display);letter-spacing:-.01em;text-transform:uppercase;text-wrap:balance}
@@ -3020,7 +3021,7 @@ function updateLastHostile(){
     const it = list[i]; if (!it) { if (!el.hidden) el.hidden = true; return; }
     const rel = Math.atan2(-(it.e.pos.x - P.pos.x), -(it.e.pos.z - P.pos.z)) - P.yaw, deg = rel * 180 / Math.PI;
     el.hidden = false; el.style.transform = 'rotate(' + (-deg) + 'deg)'; const t = el.lastChild; t.style.top = (-150 + i * 15) + 'px'; t.style.transform = 'rotate(' + deg + 'deg)';
-    t.textContent = (i === 0 ? (al.length > 1 ? al.length + ' left · ' : 'Last · ') : '') + Math.round(it.d) + ' m';
+    t.textContent = Math.round(it.d) + ' m';
   });
 }
 
@@ -3161,7 +3162,7 @@ function smPose(dt){
 }
 function smNear(){ return !SM.on && SM.g.visible && SM.pos.distanceTo(P.pos) < 3.2; }
 function smToggle(){
-  if (state !== 'playing' || NET.on || DUEL.on) return;
+  if (state !== 'playing' || NET.on || (DUEL.on && !ROOM.cfg.sled && !SM.on)) return;
   if (SM.on) {
     SM.on = false; const rx = Math.cos(SM.yaw), rz = -Math.sin(SM.yaw), fx = -Math.sin(SM.yaw), fz = -Math.cos(SM.yaw);
     if (SM.air) {
@@ -3945,7 +3946,7 @@ function renderHeat(){
   }
 }
 function cycleThermal(){
-  if (state !== 'playing' || NET.on || DUEL.on) return;
+  if (state !== 'playing' || NET.on || (DUEL.on && !ROOM.cfg.nv)) return;
   TH.mode = (TH.mode + 1) % 3; TH.flash = 1;
   if (AC) { const t = AC.currentTime; sndClick(t, 1800, 0.25); if (TH.mode) tone(t + 0.02, 2400, 5200, 0.05, 0.35, 0, 'sine'); }
   const lab = $('thLabel'); if (lab) { lab.textContent = TH.mode === 1 ? 'Thermal · white hot · N to change' : TH.mode === 2 ? 'Thermal · iron bow · N to turn off' : ''; lab.hidden = !TH.mode; }
@@ -3974,7 +3975,7 @@ function wsAGL(){ return P.pos.y - heightAt(P.pos.x, P.pos.z); }
 function wsCheck(){
   const sp = !!keys.Space, edge = sp && !WS.latch; WS.latch = sp;
   const hint = $('wsHint');
-  const agl = wsAGL(), canDeploy = !WS.mode && !SM.on && !P.onGround && agl > 0.9 && state === 'playing';
+  const agl = wsAGL(), canDeploy = !(DUEL.on && !ROOM.cfg.wing) && !WS.mode && !SM.on && !P.onGround && agl > 0.9 && state === 'playing';
   if (hint) { hint.hidden = !(canDeploy || WS.mode); hint.textContent = WS.mode === 'glide' ? 'Space · Parachute   ' + Math.round(WS.v * 3.6) + ' km/h   ' + Math.round(agl) + ' m' : WS.mode === 'chute' ? 'Parachute · A/D steer · W speed · Space wingsuit   ' + Math.round(agl) + ' m' : 'Space · Wingsuit'; }
   if (!edge || state !== 'playing') return;
   if (canDeploy) {
@@ -5411,8 +5412,9 @@ let LOADOUT = ['ar4', 'pearl'];
 let loSel = 0, waveStartT = -99;
 function fixLoadout(){
   if (isMP()) {
-    if (MP_MAIN === 'pearl' || !WEAPONS.some(w => w.id === MP_MAIN && w.owned)) MP_MAIN = (WEAPONS.find(w => w.owned && w.id !== 'pearl') || WEAPONS[0]).id;
-    LOADOUT = [MP_MAIN, 'pearl'];
+    const ok = id => WEAPONS.some(w => w.id === id && w.owned) && gunOn(id);
+    if (MP_MAIN === 'pearl' || !ok(MP_MAIN)) { const f = WEAPONS.find(w => w.owned && w.id !== 'pearl' && gunOn(w.id)); MP_MAIN = f ? f.id : (ok('pearl') ? 'pearl' : 'ar4'); }
+    LOADOUT = MP_MAIN === 'pearl' ? ['pearl'] : ok('pearl') ? [MP_MAIN, 'pearl'] : [MP_MAIN];
   } else LOADOUT = WEAPONS.filter(w => w.owned).map(w => w.id);
 }
 function slotWeapon(k){ fixLoadout(); const id = LOADOUT[k]; const i = WEAPONS.findIndex(w => w.id === id); if (i >= 0) setWeapon(i); }
@@ -5427,7 +5429,7 @@ function openLoadout(){
 function renderLoadout(){
   const mw = WEAPONS.find(x => x.id === MP_MAIN), pw = WEAPONS.find(x => x.id === 'pearl');
   $('loSlots').innerHTML = '<button class="loSlot" data-k="0" aria-pressed="true"><span>1 · Main gun</span><b>' + (mw ? mw.short : '—') + '</b></button><button class="loSlot" data-k="1" disabled aria-pressed="false"><span>2 · Sidearm</span><b>' + (pw ? pw.short : '1911') + '</b></button>';
-  $('loGrid').innerHTML = WEAPONS.filter(w => w.id !== 'pearl').map(w => {
+  $('loGrid').innerHTML = WEAPONS.filter(w => w.id !== 'pearl' && gunOn(w.id)).map(w => {
     const rpm = Math.round(60 / w.rate), inK = LOADOUT.indexOf(w.id);
     return '<button class="loGun" data-id="' + w.id + '"' + (inK >= 0 ? ' data-in' : '') + (w.owned ? '' : ' disabled') + '><b>' + w.short + (inK >= 0 ? ' · ' + (inK + 1) : '') + '</b><span>' +
       (w.owned ? (w.auto ? rpm + ' rpm · ' : 'semi · ') + w.cap + ' rds' : 'Locked · find a supply drop') + '</span></button>';
@@ -5849,9 +5851,72 @@ function removePeer(id){
   const p = DUEL.peers.get(id); if (!p) return;
   rtcClose(p); if (p.sled) scene.remove(p.sled);
   const e = p.av; if (e) { disposeSoldier(e); scene.remove(e.g); for (const m of e.parts) { const i = enemyParts.indexOf(m); if (i >= 0) enemyParts.splice(i, 1); } const i = enemies.indexOf(e); if (i >= 0) enemies.splice(i, 1); }
-  DUEL.peers.delete(id); DUEL.hq.delete(id);
+  DUEL.peers.delete(id); DUEL.hq.delete(id); ROOM.admins.delete(id);
 }
 function duelDropAll(){ for (const id of [...DUEL.peers.keys()]) removePeer(id); }
+
+// ================= room settings and admins =================
+// the first player in a room is its admin; anyone who types the admin code becomes one too.
+// admins switch weapons, night vision, the snowmobile and the wingsuit on or off for everyone, and can kick players.
+const ADMIN_HASH = '1547701fa2205d';   // hash of the admin code; make a new one in the console with whiteoutHash('your code')
+function whiteoutHash(str){ let h1 = 0xdeadbeef, h2 = 0x41c6ce57; for (let i = 0; i < str.length; i++) { const c = str.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677); }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909); h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (h2 & 0x1fffff).toString(16) + (h1 >>> 0).toString(16); }
+window.whiteoutHash = whiteoutHash;
+const ROOM_DEF = () => ({ nv: false, sled: false, wing: true, guns: Object.fromEntries(WEAPONS.map(w => [w.id, true])) });
+const ROOM = { cfg: ROOM_DEF(), admin: false, admins: new Set(), sendT: 0 };
+const gunOn = id => !DUEL.on || ROOM.cfg.guns[id] !== false;
+function roomIsAdmin(id){ return id === DUEL.id ? ROOM.admin : ROOM.admins.has(id); }
+function roomBroadcast(){ if (!DUEL.on || !ROOM.admin || !DUEL.id) return; dSend({ t: 'adm', f: DUEL.id }); dSend({ t: 'rs', f: DUEL.id, cfg: ROOM.cfg }); }
+function roomApply(cfg, by){
+  const c = ROOM_DEF(); c.nv = !!cfg.nv; c.sled = !!cfg.sled; c.wing = cfg.wing !== false; for (const id in c.guns) c.guns[id] = !(cfg.guns && cfg.guns[id] === false);
+  if (!Object.values(c.guns).some(Boolean)) c.guns.ar4 = true;
+  const was = JSON.stringify(ROOM.cfg); ROOM.cfg = c;
+  if (JSON.stringify(c) !== was && by) chatAdd('', by + ' changed the room settings.', 'sys');
+  if (!c.nv && TH.mode) TH.mode = 0;
+  if (!c.sled && SM.on) smToggle();
+  fixLoadout(); if (!LOADOUT.includes(WPN.id)) { P.reload = 0; slotWeapon(0); }
+  if (!$('pRoom').hidden) roomRender();
+}
+function roomMakeAdmin(why){ ROOM.admin = true; roomBroadcast(); if (why) { chatAdd('', why, 'sys'); feed('<b>Admin</b><span>' + why + '</span>'); } if (!$('pRoom').hidden) roomRender(); }
+function roomTryCode(code){ if (whiteoutHash(String(code).trim()) === ADMIN_HASH) { roomMakeAdmin('You are now an admin of this room.'); return true; } chatAdd('', 'Wrong admin code.', 'sys'); return false; }
+function roomTick(dt){ if (!DUEL.on || !ROOM.admin) return; ROOM.sendT -= dt; if (ROOM.sendT <= 0) { ROOM.sendT = 5; roomBroadcast(); } }
+{
+  const st = document.createElement('style');
+  st.textContent = '.rsGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 22px;max-width:540px}.rsGrid label{display:flex;align-items:center;gap:10px;font:500 11px/1.2 var(--f-mono);letter-spacing:.1em;text-transform:uppercase;color:var(--frost)}.rsGrid input{accent-color:var(--blaze);width:16px;height:16px}.rsGrid input:disabled+span{opacity:.55}'
+    + '.rsHead{font:600 10px/1 var(--f-mono);letter-spacing:.18em;text-transform:uppercase;color:var(--blaze);margin-top:4px}.rsPl{display:flex;flex-direction:column;gap:6px;max-width:540px}.rsPl div{display:flex;justify-content:space-between;align-items:center;font:500 12px/1 var(--f-mono);letter-spacing:.06em;color:var(--ice)}'
+    + '.rsPl button{appearance:none;background:none;border:1px solid rgba(255,90,31,.6);color:var(--blaze);font:600 10px/1 var(--f-mono);letter-spacing:.12em;text-transform:uppercase;padding:6px 10px;cursor:pointer}.rsCode{display:flex;gap:8px;align-items:center}.rsCode input{background:rgba(238,243,247,.08);border:1px solid rgba(238,243,247,.3);color:var(--ice);font:500 13px/1 var(--f-mono);padding:10px 12px;width:200px}';
+  document.head.appendChild(st);
+  const pnl = document.createElement('div'); pnl.className = 'panel'; pnl.id = 'pRoom'; pnl.hidden = true; $('sheet').appendChild(pnl);
+  const b = document.createElement('button'); b.className = 'btn ghost'; b.id = 'roomBtn'; b.textContent = 'Room settings'; b.hidden = true; $('resume').parentNode.appendChild(b);
+  b.addEventListener('click', () => { roomRender(); showPanel('pRoom'); });
+  { const sp0 = showPanel; showPanel = id => { sp0(id); $('pRoom').hidden = id !== 'pRoom'; if (id === 'pPause') $('roomBtn').hidden = !DUEL.on; }; }
+  pnl.addEventListener('change', e => {
+    const t = e.target; if (!ROOM.admin || !t.dataset) return;
+    const c = JSON.parse(JSON.stringify(ROOM.cfg));
+    if (t.dataset.k) c[t.dataset.k] = t.checked; else if (t.dataset.g) c.guns[t.dataset.g] = t.checked;
+    roomApply(c, null); roomBroadcast();
+  });
+  pnl.addEventListener('click', e => {
+    const t = e.target;
+    if (t.id === 'rsBack') showPanel('pPause');
+    else if (t.id === 'rsCodeGo') { roomTryCode($('rsCode') ? $('rsCode').value : ''); roomRender(); }
+    else if (t.dataset && t.dataset.kick && ROOM.admin) { const p = DUEL.peers.get(t.dataset.kick); if (p) { dSend({ t: 'kick', f: DUEL.id, to: p.id, who: p.id }); chatAdd('', 'You kicked ' + p.name + '.', 'sys'); setTimeout(roomRender, 300); } }
+  });
+  pnl.addEventListener('keydown', e => { if (e.target.id === 'rsCode' && e.key === 'Enter') { e.preventDefault(); $('rsCodeGo').click(); } e.stopPropagation(); });
+}
+function roomRender(){
+  const c = ROOM.cfg, dis = ROOM.admin ? '' : ' disabled';
+  const tick = (attr, on, label) => '<label><input type="checkbox" ' + attr + (on ? ' checked' : '') + dis + '><span>' + label + '</span></label>';
+  const admins = [...DUEL.peers.values()].filter(p => ROOM.admins.has(p.id) && !p.ghost).map(p => p.name);
+  $('pRoom').innerHTML = '<p class="eyebrow"><b>Room ' + (DUEL.room || '') + '</b> · ' + (ROOM.admin ? 'you are an admin' : admins.length ? 'admin: ' + admins.join(', ') : 'no admin here') + '</p><h2>Room settings</h2>'
+    + '<div class="rsHead">Equipment</div><div class="rsGrid">' + tick('data-k="nv"', c.nv, 'Night vision / thermal') + tick('data-k="sled"', c.sled, 'Snowmobile') + tick('data-k="wing"', c.wing, 'Wingsuit + parachute') + '</div>'
+    + '<div class="rsHead">Weapons</div><div class="rsGrid">' + WEAPONS.map(w => tick('data-g="' + w.id + '"', c.guns[w.id] !== false, w.short)).join('') + '</div>'
+    + '<div class="rsHead">Players</div><div class="rsPl"><div><span>' + DUEL.name + ' (you)' + (ROOM.admin ? ' · admin' : '') + '</span></div>'
+    + [...DUEL.peers.values()].filter(p => !p.ghost).map(p => '<div><span>' + p.name + (ROOM.admins.has(p.id) ? ' · admin' : '') + '</span>' + (ROOM.admin ? '<button data-kick="' + p.id + '">Kick</button>' : '') + '</div>').join('') + '</div>'
+    + (ROOM.admin ? '' : '<div class="rsHead">Admin code</div><div class="rsCode"><input id="rsCode" type="password" placeholder="Enter code" autocomplete="off"><button class="btn ghost" id="rsCodeGo">Unlock</button></div>')
+    + '<div class="row"><button class="btn" id="rsBack">Back</button></div>';
+}
 function duelMsg(m){
   switch (m.t) {
     case 'full': duelFull(); return;
@@ -5867,6 +5932,8 @@ function duelMsg(m){
       const c = $('dCopy'); if (c) c.onclick = ev => { ev.preventDefault(); const l = inviteLink(); try { navigator.clipboard.writeText(l); c.textContent = 'copied'; } catch (e) { prompt('Invite link', l); } };
       const wasRejoin = DUEL.rejoin; DUEL.rejoin = false; DUEL.retries = 0;
       if (wasRejoin) chatAdd('', 'Reconnected.', 'sys');
+      if (!wasRejoin) { ROOM.cfg = ROOM_DEF(); ROOM.admins.clear(); ROOM.admin = m.peers.filter(q => !DUEL.myIds.has(q.id)).length === 0; }
+      if (ROOM.admin) setTimeout(roomBroadcast, 500);
       DUEL.joined = true; if (!wasRejoin && (state === 'playing' || state === 'paused')) duelRespawn();
       chatAdd('', m.peers.length ? 'Joined room ' + DUEL.room + ' · ' + m.peers.map(q => q.name).join(', ') + (m.peers.length > 1 ? ' are' : ' is') + ' here. Fight!' : 'Room ' + DUEL.room + ' · waiting for players. Send them the code.', 'sys');
       // ask everyone for the scores so far
@@ -5877,7 +5944,7 @@ function duelMsg(m){
       const p = addPeer(m.id, m.name); if (!p) return;
       chatAdd('', m.name + ' joined (' + (DUEL.peers.size + 1) + '/' + DUEL.max + ').', 'sys');
       if (DUEL.peers.size === 1) { DUEL.kills = DUEL.deaths = 0; banner('Free-for-all', 'First to ' + DUEL.goal + ' kills'); }
-      rtcStart(p, true); duelHud(); return;
+      rtcStart(p, true); duelHud(); if (ROOM.admin) setTimeout(roomBroadcast, 800); return;
     }
     case 'leave': {
       const p = DUEL.peers.get(m.id); if (!p) return;
@@ -5895,6 +5962,9 @@ function duelMsg(m){
     case 'died': duelPeerDied(p, m); break;
     case 'boom': DUEL.remote = true; try { explode(V(m.p[0], m.p[1], m.p[2]), 'player', true); } finally { DUEL.remote = false; } break;
     case 'nuke': DUEL.remote = true; try { rpgNuke(V(m.p[0], m.p[1], m.p[2])); } finally { DUEL.remote = false; } break;
+    case 'adm': if (!ROOM.admins.has(p.id)) { ROOM.admins.add(p.id); if (!$('pRoom').hidden) roomRender(); } break;
+    case 'rs': if (ROOM.admins.has(p.id) && m.cfg) roomApply(m.cfg, p.name); break;
+    case 'kick': if (ROOM.admins.has(p.id)) { if (m.who === DUEL.id) { duelLeave(true); setTimeout(() => { chatAdd('', 'You were kicked from the room by ' + p.name + '.', 'sys'); feed('<b>Kicked</b><span>by ' + p.name + '</span>'); }, 50); } else { const k = DUEL.peers.get(m.who); if (k) { chatAdd('', k.name + ' was kicked by ' + p.name + '.', 'sys'); removePeer(m.who); duelHud(); } } } break;
     case 'chat': chatAdd(p.name, String(m.x || '').slice(0, 200), '', p.col); if (AC) tone(AC.currentTime, 880, 1100, 0.06, 0.05, 0, 'triangle'); break;
     case 'rtc': rtcMsg(p, m); break;
   }
@@ -5941,7 +6011,7 @@ function chatOpen(){ const i = $('chatIn'); DUEL.typing = true; for (const k in 
 function chatClose(){ const i = $('chatIn'); if (!i) return; DUEL.typing = false; i.hidden = true; i.blur(); }
 $('chatIn').addEventListener('keydown', ev => {
   ev.stopPropagation();
-  if (ev.key === 'Enter') { const t = $('chatIn').value.trim(); if (t) { dSend({ t: 'chat', f: DUEL.id, x: t.slice(0, 200) }); chatAdd(DUEL.name, t, 'me'); } chatClose(); ev.preventDefault(); }
+  if (ev.key === 'Enter') { const t = $('chatIn').value.trim(); if (/^\/admin\b/i.test(t)) { roomTryCode(t.replace(/^\/admin\s*/i, '')); chatClose(); ev.preventDefault(); return; } if (t) { dSend({ t: 'chat', f: DUEL.id, x: t.slice(0, 200) }); chatAdd(DUEL.name, t, 'me'); } chatClose(); ev.preventDefault(); }
   else if (ev.key === 'Escape') chatClose();
 });
 $('chatIn').addEventListener('keyup', ev => ev.stopPropagation());
@@ -6373,7 +6443,7 @@ function padAx(gp, i){ const v = (gp.axes[i] || 0) - ((PAD.rest && PAD.rest[i]) 
 function padLoop(){
   requestAnimationFrame(padLoop);
   const now = performance.now(), dt = Math.min((now - padLastFrame) / 1000, 0.05); padLastFrame = now;
-  snUpdate(dt);
+  snUpdate(dt); roomTick(dt);
   const pads = navigator.getGamepads ? navigator.getGamepads() : [];
   let gp = null; for (const g of pads) if (g && g.connected && g.mapping === 'standard') { gp = g; break; }
   if (!gp) { if (PAD.active) { PAD.active = false; for (const c of Object.values(PAD_HOLD)) if (keys[c]) padKey(c, false); } return; }
